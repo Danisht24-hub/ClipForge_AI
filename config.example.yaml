@@ -1,0 +1,338 @@
+project:
+  name: ClipForge AI
+  version: "0.1.0"
+
+transcription:
+  model: small
+  device: cpu
+  compute_type: int8
+  language: en
+  beam_size: 5
+  word_timestamps: true
+  vad_filter: true
+  local_files_only: true
+
+video:
+  width: 1080
+  height: 1920
+  fps: 30
+
+  encoder: h264_nvenc
+  gpu_preset: p4
+  gpu_cq: 21
+
+  fallback_encoder: libx264
+  cpu_preset: fast
+  cpu_crf: 20
+
+subtitles:
+  font: Arial
+  font_size: 76
+  bold: true
+
+  max_words: 3
+  max_gap: 0.6
+  max_characters: 22
+
+  primary_color: "&H00FFFFFF"
+  highlight_color: "&H0000FFFF"
+  outline_color: "&H00000000"
+
+  outline_width: 5
+  shadow: 2
+
+  position_x: 540
+  position_y: 1420
+
+  animation: true
+  pop_scale: 110
+  pop_duration_ms: 100
+
+  uppercase: true
+  
+highlights:
+  min_duration: 20
+  max_duration: 45
+  preferred_duration: 35
+  max_clips: 5
+
+  scan_step: 5
+  audio_hop_seconds: 0.25
+  min_score: 0.35
+  max_overlap: 0.20
+  boundary_tolerance: 3
+
+  weights:
+    audio_energy: 0.25
+    audio_peaks: 0.20
+    reaction_keywords: 0.20
+    speech_density: 0.15
+    confidence: 0.10
+    boundary_quality: 0.10
+
+  reaction_keywords:
+    - bro
+    - crazy
+    - what
+    - fuck
+    - fucking
+    - nigga
+    - damn
+    - shit
+    - no way
+    - oh my god
+    - let's go
+    - we did it
+    - wait
+    - damn
+    - holy
+    - stop
+    - look
+    - finally
+    - impossible
+    - insane
+    - 24 hours
+
+highlights_v2:
+
+  profile: general
+
+  min_duration: 20
+  max_duration: 60
+  preferred_duration: 35
+
+  candidate_durations:
+    - 20
+    - 30
+    - 40
+    - 50
+    - 60
+
+  max_clips: 5
+  scan_step: 5
+
+  min_score: 0.35
+
+  max_overlap: 0.05
+  max_text_similarity: 0.70
+
+  boundary_tolerance: 3.0
+
+  audio_hop_seconds: 0.25
+
+  repetition_penalty_weight: 0.15
+
+  weights:
+
+    audio_energy: 0.10
+    audio_peaks: 0.08
+    speech_density: 0.08
+    confidence: 0.07
+
+    hook_strength: 0.17
+    information_density: 0.15
+    narrative_structure: 0.15
+    emotional_significance: 0.10
+
+    boundary_quality: 0.10
+
+paths:
+  raw: data/raw
+  audio: data/audio
+  transcripts: data/transcripts
+  highlights: data/highlights
+  clips: output/clips
+  subtitles: output/subtitles
+  metadata: output/metadata
+
+rendering:
+  audio_bitrate: 192k
+  pixel_format: yuv420p
+  faststart: true
+  overwrite: true
+  max_retries: 2
+
+layout:
+  mode: blurred_background
+
+  background_blur: 25
+  background_brightness: -0.15
+
+  foreground_width: 1080
+  foreground_height: 1920
+
+quality:
+  min_highlight_score: 0.50
+  min_clip_duration: 20
+  max_clip_duration: 60
+
+visual_analysis:
+
+  enabled: true
+
+  sample_interval: 0.5
+
+  analysis_width: 320
+
+  motion_threshold: 0.05
+
+  scene_change_threshold: 0.45
+
+  smoothing_window: 5
+
+  weights:
+
+    motion: 0.45
+    scene_change: 0.25
+    motion_spikes: 0.30
+pipeline:
+  name: ClipForge AI
+  version: "0.3.0"
+
+  highlight_detector: v1
+
+  reuse_audio: true
+  reuse_transcript: true
+  reuse_highlights: true
+
+  paths:
+    audio: data/audio
+    transcripts: data/transcripts
+    highlights: data/highlights
+    clips: output/clips
+    metadata: output/metadata
+metadata:
+  enabled: true
+
+  max_title_length: 90
+  max_description_length: 1000
+  max_hashtags: 5
+
+  default_hashtags:
+    - "#Shorts"
+
+  include_source_timestamps: true
+
+  default_category: general
+
+  publishing_status: pending_review
+
+  categories:
+    general:
+      - "#Highlights"
+
+    gaming:
+      - "#Gaming"
+      - "#GamingHighlights"
+
+    podcast:
+      - "#Podcast"
+      - "#PodcastClips"
+
+    educational:
+      - "#Education"
+      - "#Learning"
+
+    interview:
+      - "#Interview"
+
+    comedy:
+      - "#Comedy"
+      - "#Funny"
+
+    motivation:
+      - "#Motivation"
+
+    irl:
+      - "#IRL"
+
+ingestion:
+  enabled: true
+
+  download_directory: data/raw
+
+  preferred_resolution: 1080
+
+  preferred_format: mp4
+
+  download_subtitles: false
+
+  download_thumbnail: false
+
+  save_source_metadata: true
+
+  restrict_filenames: true
+
+  retries: 3
+
+  concurrent_fragments: 4
+
+  allow_playlists: false
+
+publishing:
+
+  enabled: true
+
+  database_path: "database/publishing_queue.db"
+
+  storage_directory: "output/publishing_store"
+
+  channel_id: "default"
+
+  auto_approve: false
+
+  auto_upload: false
+
+  max_uploads_per_day: 3
+
+  upload_interval_hours: 4
+
+  check_interval_seconds: 60
+
+  max_retries: 3
+
+  retry_delay_minutes: 30
+
+  privacy_status: "private"
+
+# ==========================================
+# YouTube API Configuration
+# ==========================================
+
+youtube:
+
+  enabled: true
+
+  client_secrets: "credentials/client_secrets.json"
+
+  token_path: "credentials/token.json"
+
+  expected_channel_id: null
+
+  category_id: "22"
+
+  privacy_status: "private"
+
+  made_for_kids: false
+
+  notify_subscribers: false
+
+  resumable: true
+
+  chunk_size_mb: 8
+
+  max_retries: 3
+
+network:
+
+  enabled: true
+
+  hosts:
+    - "youtube.googleapis.com"
+    - "oauth2.googleapis.com"
+
+  timeout: 10
+
+  initial_delay: 15
+
+  max_delay: 300

@@ -1,0 +1,398 @@
+from pathlib import Path
+import json
+
+
+def ass_timestamp(seconds):
+    centiseconds = max(0, round(seconds * 100))
+
+    hours, centiseconds = divmod(
+        centiseconds, 360000
+    )
+
+    minutes, centiseconds = divmod(
+        centiseconds, 6000
+    )
+
+    seconds, centiseconds = divmod(
+        centiseconds, 100
+    )
+
+    return (
+        f"{hours}:{minutes:02}:"
+        f"{seconds:02}.{centiseconds:02}"
+    )
+
+
+def srt_timestamp(seconds):
+    milliseconds = max(0, round(seconds * 1000))
+
+    hours, milliseconds = divmod(
+        milliseconds, 3600000
+    )
+
+    minutes, milliseconds = divmod(
+        milliseconds, 60000
+    )
+
+    seconds, milliseconds = divmod(
+        milliseconds, 1000
+    )
+
+    return (
+        f"{hours:02}:{minutes:02}:"
+        f"{seconds:02},{milliseconds:03}"
+    )
+
+
+class SubtitleGenerator:
+
+    def __init__(self, config):
+
+        self.config = config
+
+        self.max_words = config.get(
+            "max_words", 3
+        )
+
+        self.max_gap = config.get(
+            "max_gap", 0.6
+        )
+
+        self.max_characters = config.get(
+            "max_characters", 22
+        )
+
+    @staticmethod
+    def load_transcript(path):
+
+        with open(
+            path,
+            "r",
+            encoding="utf-8"
+        ) as file:
+
+            return json.load(file)
+
+    @staticmethod
+    def flatten_words(transcript):
+
+        words = []
+
+        for segment in transcript["segments"]:
+
+            for word in segment.get("words", []):
+
+                if (
+                    word["word"].strip()
+                    and word["end"] > word["start"]
+                ):
+
+                    words.append(word)
+
+        return sorted(
+            words,
+            key=lambda word: word["start"]
+        )
+
+    def group_words(self, words):
+
+        groups = []
+        current = []
+
+        for word in words:
+
+            if current:
+
+                gap = (
+                    word["start"]
+                    - current[-1]["end"]
+                )
+
+                candidate = " ".join(
+                    w["word"]
+                    for w in current + [word]
+                )
+
+                if (
+                    len(current) >= self.max_words
+                    or gap > self.max_gap
+                    or len(candidate) > self.max_characters
+                ):
+
+                    groups.append(current)
+                    current = []
+
+            current.append(word)
+
+            if word["word"].endswith(
+                (".", "!", "?")
+            ):
+
+                groups.append(current)
+                current = []
+
+        if current:
+            groups.append(current)
+
+        return groups
+
+    def format_word(self, text):
+
+        if self.config.get("uppercase", True):
+            text = text.upper()
+
+        return (
+            text.replace("\\", "")
+                .replace("{", "(")
+                .replace("}", ")")
+        )
+
+    def generate_ass(
+        self,
+        transcript,
+        output_path,
+        start_time=0,
+        end_time=None
+    ):
+
+        output_path = Path(output_path)
+
+        output_path.parent.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        words = self.flatten_words(transcript)
+
+        if end_time is None:
+            end_time = transcript["duration"]
+
+        words = [
+            {
+                **word,
+                "start": max(
+                    0,
+                    word["start"] - start_time
+                ),
+                "end": min(
+                    end_time,
+                    word["end"]
+                ) - start_time
+            }
+            for word in words
+            if (
+                word["end"] > start_time
+                and word["start"] < end_time
+            )
+        ]
+
+        groups = self.group_words(words)
+
+        font = self.config.get(
+            "font", "Arial"
+        )
+
+        font_size = self.config.get(
+            "font_size", 76
+        )
+
+        primary = self.config.get(
+            "primary_color", "&H00FFFFFF"
+        )
+
+        highlight = self.config.get(
+            "highlight_color", "&H0000FFFF"
+        )
+
+        outline = self.config.get(
+            "outline_color", "&H00000000"
+        )
+
+        outline_width = self.config.get(
+            "outline_width", 5
+        )
+
+        shadow = self.config.get(
+            "shadow", 2
+        )
+
+        x = self.config.get(
+            "position_x", 540
+        )
+
+        y = self.config.get(
+            "position_y", 960
+        )
+
+        bold = -1 if self.config.get(
+            "bold", True
+        ) else 0
+
+        header = f"""[Script Info]
+Title: ClipForge AI Animated Captions
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+ScaledBorderAndShadow: yes
+WrapStyle: 2
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,{font},{font_size},{primary},{highlight},{outline},&H80000000,{bold},0,0,0,100,100,0,0,1,{outline_width},{shadow},5,40,40,40,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+
+        events = []
+
+        for group in groups:
+
+            for index, active_word in enumerate(group):
+
+                start = active_word["start"]
+
+                if index + 1 < len(group):
+
+                    end = group[index + 1]["start"]
+
+                else:
+
+                    end = active_word["end"]
+
+                if end <= start:
+                    continue
+
+                styled_words = []
+
+                for word_index, word in enumerate(group):
+
+                    text = self.format_word(
+                        word["word"]
+                    )
+
+                    if word_index == index:
+
+                        text = (
+                            r"{\c"
+                            + highlight
+                            + "}"
+                            + text
+                            + r"{\c"
+                            + primary
+                            + "}"
+                        )
+
+                    styled_words.append(text)
+
+                caption = " ".join(styled_words)
+
+                position = (
+                    r"{\an5\pos("
+                    + str(x)
+                    + ","
+                    + str(y)
+                    + ")}"
+                )
+
+                if (
+                    index == 0
+                    and self.config.get(
+                        "animation", True
+                    )
+                ):
+
+                    scale = self.config.get(
+                        "pop_scale", 110
+                    )
+
+                    duration = min(
+                        self.config.get(
+                            "pop_duration_ms", 100
+                        ),
+                        max(1, int((end - start) * 1000))
+                    )
+
+                    position += (
+                        r"{\fscx"
+                        + str(scale)
+                        + r"\fscy"
+                        + str(scale)
+                        + r"\t(0,"
+                        + str(duration)
+                        + r",\fscx100\fscy100)}"
+                    )
+
+                event = (
+                    "Dialogue: 0,"
+                    + ass_timestamp(start)
+                    + ","
+                    + ass_timestamp(end)
+                    + ",Default,,0,0,0,,"
+                    + position
+                    + caption
+                )
+
+                events.append(event)
+
+        output_path.write_text(
+            header + "\n".join(events) + "\n",
+            encoding="utf-8"
+        )
+
+        print(
+            f"[SUCCESS] Generated {len(events)} "
+            f"animated subtitle events"
+        )
+
+        print(f"[SUCCESS] ASS saved: {output_path}")
+
+        return str(output_path)
+
+    def generate_srt(
+        self,
+        transcript,
+        output_path
+    ):
+
+        output_path = Path(output_path)
+
+        output_path.parent.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        words = self.flatten_words(transcript)
+
+        groups = self.group_words(words)
+
+        entries = []
+
+        for index, group in enumerate(
+            groups, start=1
+        ):
+
+            text = " ".join(
+                self.format_word(word["word"])
+                for word in group
+            )
+
+            entries.append(
+                f"{index}\n"
+                f"{srt_timestamp(group[0]['start'])}"
+                f" --> "
+                f"{srt_timestamp(group[-1]['end'])}\n"
+                f"{text}\n"
+            )
+
+        output_path.write_text(
+            "\n".join(entries),
+            encoding="utf-8"
+        )
+
+        print(
+            f"[SUCCESS] SRT saved: {output_path}"
+        )
+
+        return str(output_path)
+    

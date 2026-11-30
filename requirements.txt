@@ -1,0 +1,44 @@
+# ==========================================
+# ClipForge AI v0.3.0
+# Python Dependencies
+# ==========================================
+
+# Configuration
+PyYAML==6.0.4
+python-dotenv==1.2.4
+
+# Numerical computing
+numpy==2.4.6
+scipy==1.17.1
+
+# AI transcription
+faster-whisper==1.2.1
+ctranslate2==4.9.1
+
+# Audio processing
+librosa==0.11.0
+soundfile==0.14.0
+
+# Computer vision
+opencv-python==5.1.0.95
+onnxruntime==1.32.0
+scenedetect==0.7.3
+
+# Machine learning
+scikit-learn==1.9.1
+
+# Video ingestion
+yt-dlp[default]==2026.11.23
+
+# Networking
+requests==2.34.2
+httplib2==0.32.1
+
+# YouTube API and OAuth authentication
+google-api-python-client==2.202.0
+google-auth==2.63.1
+google-auth-oauthlib==1.5.0
+google-auth-httplib2==0.4.4
+
+# Utilities
+tqdm==4.70.1

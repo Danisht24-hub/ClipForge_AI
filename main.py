@@ -1,0 +1,888 @@
+import argparse
+import json
+import time
+
+from pathlib import Path
+
+import yaml
+
+from pipeline.audio_extraction import extract_audio
+from pipeline.transcription import Transcriber
+from pipeline.highlight_detection import HighlightDetector
+from pipeline.highlight_detection_v2 import HighlightDetectorV2
+from pipeline.video_editor import VideoEditor
+from pipeline.metadata_generator import MetadataGenerator
+from pipeline.publishing_queue import PublishingQueue
+
+
+class ClipForgeAI:
+
+    def __init__(self, config_path="config.yaml"):
+
+        with open(
+            config_path,
+            encoding="utf-8"
+        ) as file:
+
+            self.config = yaml.safe_load(file)
+
+        self.pipeline_config = self.config.get(
+            "pipeline", {}
+        )
+
+        self.paths = self.pipeline_config.get(
+            "paths", {}
+        )
+
+        self.version = self.pipeline_config.get(
+            "version", "0.2.0"
+        )
+
+    # ======================================
+    # Utilities
+    # ======================================
+
+    @staticmethod
+    def load_json(path):
+
+        with open(
+            path,
+            encoding="utf-8"
+        ) as file:
+
+            return json.load(file)
+
+    @staticmethod
+    def save_json(data, path):
+
+        path = Path(path)
+
+        path.parent.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        path.write_text(
+            json.dumps(
+                data,
+                indent=4,
+                ensure_ascii=False
+            ),
+            encoding="utf-8"
+        )
+
+    @staticmethod
+    def print_stage(number, name):
+
+        print("\n" + "=" * 65)
+
+        print(f"STAGE {number} — {name}")
+
+        print("=" * 65)
+
+    # ======================================
+    # Stage 1: Audio extraction
+    # ======================================
+
+    def prepare_audio(
+        self,
+        video_path,
+        audio_path,
+        force=False
+    ):
+
+        reuse = self.pipeline_config.get(
+            "reuse_audio", True
+        )
+
+        if (
+            audio_path.is_file()
+            and audio_path.stat().st_size > 44
+            and reuse
+            and not force
+        ):
+
+            print(
+                "[CACHE] Using existing audio:"
+            )
+
+            print(audio_path)
+
+            return audio_path
+
+        audio_path.parent.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        extract_audio(
+            video_path,
+            audio_path
+        )
+
+        return audio_path
+
+    # ======================================
+    # Stage 2: Transcription
+    # ======================================
+
+    def prepare_transcript(
+        self,
+        audio_path,
+        transcript_path,
+        force=False
+    ):
+
+        reuse = self.pipeline_config.get(
+            "reuse_transcript", True
+        )
+
+        if (
+            transcript_path.is_file()
+            and reuse
+            and not force
+        ):
+
+            try:
+
+                transcript = self.load_json(
+                    transcript_path
+                )
+
+                if (
+                    "segments" in transcript
+                    and "duration" in transcript
+                ):
+
+                    print(
+                        "[CACHE] Using existing transcript"
+                    )
+
+                    return transcript
+
+            except (
+                json.JSONDecodeError,
+                OSError
+            ):
+
+                print(
+                    "[WARNING] Invalid cached transcript"
+                )
+
+        settings = self.config["transcription"]
+
+        transcriber = Transcriber(
+
+            model_size=settings["model"],
+
+            device=settings["device"],
+
+            compute_type=settings["compute_type"]
+        )
+
+        transcript = transcriber.transcribe(
+            audio_path
+        )
+
+        transcript_path.parent.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        transcriber.save_transcript(
+
+            transcript,
+
+            transcript_path
+        )
+
+        return transcript
+
+    # ======================================
+    # Stage 3: Highlight detection
+    # ======================================
+
+    def prepare_highlights(
+        self,
+        transcript,
+        audio_path,
+        highlights_path,
+        detector_version,
+        max_clips,
+        force=False
+    ):
+
+        reuse = self.pipeline_config.get(
+            "reuse_highlights", True
+        )
+
+        if (
+            highlights_path.is_file()
+            and reuse
+            and not force
+        ):
+
+            try:
+
+                highlights = self.load_json(
+                    highlights_path
+                )
+
+                if isinstance(highlights, list):
+
+                    print(
+                        "[CACHE] Using existing highlights"
+                    )
+
+                    return highlights[:max_clips]
+
+            except (
+                json.JSONDecodeError,
+                OSError
+            ):
+
+                print(
+                    "[WARNING] Invalid cached highlights"
+                )
+
+        if detector_version == "v1":
+
+            detector_config = self.config[
+                "highlights"
+            ].copy()
+
+            detector_config["max_clips"] = (
+                max_clips
+            )
+
+            detector = HighlightDetector(
+                detector_config
+            )
+
+        elif detector_version == "v2":
+
+            detector_config = self.config[
+                "highlights_v2"
+            ].copy()
+
+            detector_config["max_clips"] = (
+                max_clips
+            )
+
+            detector = HighlightDetectorV2(
+                detector_config
+            )
+
+        else:
+
+            raise ValueError(
+                f"Unknown detector: {detector_version}"
+            )
+
+        highlights = detector.detect(
+
+            transcript,
+
+            audio_path
+        )
+
+        detector.save(
+
+            highlights,
+
+            highlights_path
+        )
+
+        return highlights
+
+    # ======================================
+    # Complete pipeline
+    # ======================================
+
+    def run(
+    self,
+    video_path,
+    detector_version=None,
+    max_clips=5,
+    force=False,
+    category="general",
+    source_credit=None,
+    source_url=None
+    ):
+
+        total_start = time.perf_counter()
+
+        video_path = Path(video_path).resolve()
+
+        if not video_path.is_file():
+
+            raise FileNotFoundError(
+                video_path
+            )
+
+        if detector_version is None:
+
+            detector_version = (
+                self.pipeline_config.get(
+                    "highlight_detector",
+                    "v1"
+                )
+            )
+
+        video_name = video_path.stem
+
+        audio_path = Path(
+
+            self.paths.get(
+                "audio", "data/audio"
+            )
+
+        ) / f"{video_name}.wav"
+
+        transcript_path = Path(
+
+            self.paths.get(
+                "transcripts",
+                "data/transcripts"
+            )
+
+        ) / f"{video_name}.json"
+
+        highlights_path = Path(
+
+            self.paths.get(
+                "highlights",
+                "data/highlights"
+            )
+
+        ) / (
+            f"{video_name}_"
+            f"{detector_version}_"
+            f"{max_clips}.json"
+        )
+
+        output_directory = Path(
+
+            self.paths.get(
+                "clips", "output/clips"
+            )
+
+        ) / video_name / detector_version
+
+        metadata_path = Path(
+
+            self.paths.get(
+                "metadata",
+                "output/metadata"
+            )
+
+        ) / (
+            f"{video_name}_"
+            f"{detector_version}_report.json"
+        )
+
+        timings = {}
+
+        print("=" * 65)
+
+        print(
+            f"CLIPFORGE AI — v{self.version}"
+        )
+
+        print("=" * 65)
+
+        print(f"Input: {video_path.name}")
+
+        print(f"Detector: {detector_version}")
+
+        print(f"Maximum clips: {max_clips}")
+
+        # -----------------------------
+        # Stage 1
+        # -----------------------------
+
+        self.print_stage(
+            1, "AUDIO EXTRACTION"
+        )
+
+        stage_start = time.perf_counter()
+
+        audio_path = self.prepare_audio(
+
+            video_path,
+
+            audio_path,
+
+            force
+        )
+
+        timings["audio_extraction"] = round(
+            time.perf_counter() - stage_start,
+            2
+        )
+
+        # -----------------------------
+        # Stage 2
+        # -----------------------------
+
+        self.print_stage(
+            2, "AI TRANSCRIPTION"
+        )
+
+        stage_start = time.perf_counter()
+
+        transcript = self.prepare_transcript(
+
+            audio_path,
+
+            transcript_path,
+
+            force
+        )
+
+        timings["transcription"] = round(
+            time.perf_counter() - stage_start,
+            2
+        )
+
+        # -----------------------------
+        # Stage 3
+        # -----------------------------
+
+        self.print_stage(
+            3, "HIGHLIGHT DETECTION"
+        )
+
+        stage_start = time.perf_counter()
+
+        highlights = self.prepare_highlights(
+
+            transcript,
+
+            audio_path,
+
+            highlights_path,
+
+            detector_version,
+
+            max_clips,
+
+            force
+        )
+
+        timings["highlight_detection"] = round(
+            time.perf_counter() - stage_start,
+            2
+        )
+
+        print(
+            f"[INFO] Selected "
+            f"{len(highlights)} highlights"
+        )
+
+        # -----------------------------
+        # Stage 4
+        # -----------------------------
+
+        self.print_stage(
+            4, "AUTOMATIC VIDEO EDITING"
+        )
+
+        stage_start = time.perf_counter()
+
+        editor = VideoEditor(
+            self.config
+        )
+
+        results = editor.render_all(
+
+            video_path,
+
+            transcript,
+
+            highlights,
+
+            output_directory
+        )
+
+        timings["rendering"] = round(
+            time.perf_counter() - stage_start,
+            2
+        )
+                # ======================================
+        # Stage 5: Metadata generation
+        # ======================================
+
+        self.print_stage(
+            5, "AUTOMATIC METADATA GENERATION"
+        )
+
+        stage_start = time.perf_counter()
+
+        publishing_metadata = []
+
+        publish_metadata_path = metadata_path.with_name(
+            f"{video_name}_{detector_version}_publish.json"
+        )
+
+        metadata_config = self.config.get("metadata", {})
+
+        if metadata_config.get("enabled", True):
+
+            generator = MetadataGenerator(
+                metadata_config
+            )
+
+            publishing_metadata = generator.generate_all(
+                results,
+                highlights,
+                category=category,
+                source_credit=source_credit
+            )
+
+            for item in publishing_metadata:
+                item["source_url"] = source_url
+
+            generator.save(
+                publishing_metadata,
+                publish_metadata_path
+            )
+
+            print(
+                f"[SUCCESS] Metadata generated for "
+                f"{len(publishing_metadata)} clips"
+            )
+
+        else:
+
+            print("[SKIP] Metadata generation disabled")
+
+        timings["metadata_generation"] = round(
+            time.perf_counter() - stage_start,
+            2
+        )
+                # ======================================
+        # Stage 6: Publishing queue
+        # ======================================
+
+        self.print_stage(
+            6, "PUBLISHING QUEUE"
+        )
+
+        stage_start = time.perf_counter()
+
+        publishing_config = self.config.get(
+            "publishing", {}
+        )
+
+        queue_result = {
+            "added": 0,
+            "duplicates": 0,
+            "failed": 0
+        }
+
+        if (
+            publishing_config.get("enabled", False)
+            and publishing_metadata
+        ):
+
+            queue = PublishingQueue(
+                database_path=publishing_config.get(
+                    "database_path",
+                    "database/publishing_queue.db"
+                )
+            )
+
+            queue_result = queue.add_all(
+
+                publishing_metadata,
+
+                channel_id=publishing_config.get(
+                    "channel_id", "default"
+                ),
+
+                auto_approve=publishing_config.get(
+                    "auto_approve", False
+                )
+            )
+
+            print(
+                f"[QUEUE] Newly registered: "
+                f"{queue_result['added']}"
+            )
+
+            print(
+                f"[QUEUE] Duplicates skipped: "
+                f"{queue_result['duplicates']}"
+            )
+
+            print(
+                f"[QUEUE] Failed registrations: "
+                f"{queue_result['failed']}"
+            )
+
+            statistics = queue.get_statistics()
+
+            print(
+                f"[QUEUE] Total database clips: "
+                f"{statistics['total']}"
+            )
+
+        else:
+
+            print(
+                "[SKIP] Publishing queue disabled "
+                "or no metadata available"
+            )
+
+        timings["publishing_queue"] = round(
+            time.perf_counter() - stage_start,
+            2
+        )
+
+        # -----------------------------
+        # Stage 7
+        # -----------------------------
+
+        self.print_stage(
+            7, "GENERATION REPORT"
+        )
+
+        total_elapsed = round(
+            time.perf_counter() - total_start,
+            2
+        )
+
+        if results:
+            status = "completed"
+        else:
+            status = "no_clips_generated"
+
+        report = {
+
+            "application": "ClipForge AI",
+
+            "version": self.version,
+
+            "status": status,
+
+            "input_video": str(video_path),
+
+            "source_duration": transcript[
+                "duration"
+            ],
+
+            "detector": detector_version,
+
+            "highlights_selected": len(highlights),
+
+            "clips_generated": len(results),
+
+            "processing_time": total_elapsed,
+
+            "stage_timings": timings,
+
+            "clips": results,
+
+            "category": category,
+
+            "source_credit": source_credit,
+
+            "source_url": source_url,
+
+            "metadata_generated": len(publishing_metadata),
+
+            "publishing_metadata_path": (
+                str(publish_metadata_path)
+                if publishing_metadata else None
+            ),
+            "publishing_queue": queue_result,
+        }
+
+        self.save_json(
+            report,
+            metadata_path
+        )
+
+        print("\n" + "=" * 65)
+
+        print(
+            "CLIPFORGE AI — PIPELINE FINISHED"
+        )
+
+        print("=" * 65)
+
+        print(f"Status: {status}")
+
+        print(
+            f"Clips generated: {len(results)}"
+        )
+
+        print(
+            f"Total processing time: "
+            f"{total_elapsed:.2f}s"
+        )
+
+        print("\nStage timings:")
+
+        for stage, elapsed in timings.items():
+
+            print(
+                f"  {stage}: {elapsed:.2f}s"
+            )
+
+        print(
+            f"\nOutput directory:\n"
+            f"{output_directory}"
+        )
+
+        print(
+            f"\nGeneration report:\n"
+            f"{metadata_path}"
+        )
+
+        return report
+
+
+# ==========================================
+# Command-line interface
+# ==========================================
+
+def main():
+
+    parser = argparse.ArgumentParser(
+        description="ClipForge AI — Automatic Shorts Generator"
+    )
+
+    # Input source
+
+    source = parser.add_mutually_exclusive_group(
+        required=True
+    )
+
+    source.add_argument(
+        "--input",
+        help="Path to a local video file"
+    )
+
+    source.add_argument(
+        "--url",
+        help="Authorized downloadable video URL"
+    )
+
+    # Highlight detection
+
+    parser.add_argument(
+        "--detector",
+        choices=["v1", "v2"],
+        default=None
+    )
+
+    parser.add_argument(
+        "--max-clips",
+        type=int,
+        default=5
+    )
+
+    # Content category
+
+    parser.add_argument(
+        "--category",
+        choices=[
+            "general",
+            "gaming",
+            "podcast",
+            "educational",
+            "interview",
+            "comedy",
+            "motivation",
+            "irl"
+        ],
+        default="general"
+    )
+
+    # Source attribution
+
+    parser.add_argument(
+        "--source-credit",
+        default=None
+    )
+
+    # Cache settings
+
+    parser.add_argument(
+        "--force",
+        action="store_true"
+    )
+
+    args = parser.parse_args()
+
+    if args.max_clips < 1:
+        parser.error("--max-clips must be positive")
+
+    app = ClipForgeAI()
+
+    video_path = args.input
+    source_credit = args.source_credit
+    source_url = None
+
+    # ======================================
+    # URL ingestion
+    # ======================================
+
+    if args.url:
+
+        from pipeline.video_ingestion import VideoIngestion
+
+        print("\n" + "=" * 65)
+        print("STAGE 0 — VIDEO INGESTION")
+        print("=" * 65)
+
+        ingestion = VideoIngestion(
+            app.config["ingestion"]
+        )
+
+        video_path, source_info = ingestion.download(
+            args.url
+        )
+
+        source_url = source_info.get(
+            "source_url", args.url
+        )
+
+        if not source_credit:
+
+            source_credit = (
+                source_info.get("uploader")
+                or source_info.get("channel")
+            )
+
+        print(
+            f"[INFO] Source title: "
+            f"{source_info.get('title')}"
+        )
+
+        print(
+            f"[INFO] Source creator: {source_credit}"
+        )
+
+    # ======================================
+    # Complete pipeline
+    # ======================================
+
+    report = app.run(
+        video_path=video_path,
+        detector_version=args.detector,
+        max_clips=args.max_clips,
+        force=args.force,
+        category=args.category,
+        source_credit=source_credit,
+        source_url=source_url
+    )
+
+    if report["clips_generated"] == 0:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

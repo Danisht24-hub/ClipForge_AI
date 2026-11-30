@@ -1,0 +1,369 @@
+import numpy as np
+
+from pipeline.highlight_detection import HighlightDetector
+from pipeline.content_analysis import ContentAnalyzer
+
+
+class HighlightDetectorV2(HighlightDetector):
+
+    def __init__(self, config):
+
+        super().__init__(config)
+
+        self.analyzer = ContentAnalyzer()
+
+        self.candidate_durations = config.get(
+            "candidate_durations",
+            [20, 30, 40, 50, 60]
+        )
+
+        self.repetition_weight = config.get(
+            "repetition_penalty_weight",
+            0.15
+        )
+
+        self.max_text_similarity = config.get(
+            "max_text_similarity",
+            0.70
+        )
+
+    # ----------------------------------
+    # Score candidate clip
+    # ----------------------------------
+
+    def score_window(
+        self,
+        start,
+        end,
+        transcript,
+        audio_features
+    ):
+
+        duration = end - start
+
+        if duration <= 0:
+            return None
+
+        words = self.get_words(
+            transcript,
+            start,
+            end
+        )
+
+        if not words:
+            return None
+
+        text = " ".join(
+            word["word"].strip()
+            for word in words
+        )
+
+        timestamps = audio_features[
+            "timestamps"
+        ]
+
+        energy = audio_features[
+            "energy"
+        ]
+
+        mask = (
+            (timestamps >= start)
+            & (timestamps < end)
+        )
+
+        window_energy = energy[mask]
+
+        if len(window_energy) == 0:
+            return None
+
+        audio_score = float(
+            np.mean(window_energy)
+        )
+
+        peak_score = min(
+            float(
+                np.mean(
+                    window_energy >= 0.85
+                )
+            ) * 3,
+            1.0
+        )
+
+        speech_density = min(
+            len(words) / duration / 3,
+            1.0
+        )
+
+        confidence = float(
+            np.mean([
+                word.get(
+                    "probability", 0.5
+                )
+                for word in words
+            ])
+        )
+
+        segments = transcript["segments"]
+
+        start_distance = min(
+            abs(start - segment["start"])
+            for segment in segments
+        )
+
+        end_distance = min(
+            abs(end - segment["end"])
+            for segment in segments
+        )
+
+        boundary_quality = float(
+            (
+                np.exp(-start_distance)
+                + np.exp(-end_distance)
+            ) / 2
+        )
+
+        content = self.analyzer.analyse(text)
+
+        features = {
+
+            "audio_energy":
+                audio_score,
+
+            "audio_peaks":
+                peak_score,
+
+            "speech_density":
+                speech_density,
+
+            "confidence":
+                confidence,
+
+            "boundary_quality":
+                boundary_quality,
+
+            "hook_strength":
+                content["hook_strength"],
+
+            "information_density":
+                content["information_density"],
+
+            "narrative_structure":
+                content["narrative_structure"],
+
+            "emotional_significance":
+                content["emotional_significance"]
+        }
+
+        total_weight = sum(
+            self.weights.values()
+        )
+
+        raw_score = sum(
+            features[name] * weight
+
+            for name, weight
+            in self.weights.items()
+        ) / total_weight
+
+        penalty = (
+            content["repetition_penalty"]
+            * self.repetition_weight
+        )
+
+        final_score = float(
+            np.clip(
+                raw_score - penalty,
+                0,
+                1
+            )
+        )
+
+        return {
+
+            "start": round(float(start), 3),
+
+            "end": round(float(end), 3),
+
+            "duration": round(duration, 3),
+
+            "score": round(final_score, 4),
+
+            "raw_score": round(raw_score, 4),
+
+            "repetition_penalty": round(
+                penalty, 4
+            ),
+
+            "word_count": len(words),
+
+            "transcript": text,
+
+            "features": {
+
+                name: round(value, 4)
+
+                for name, value
+                in features.items()
+            }
+        }
+
+    # ----------------------------------
+    # Main V2 detection engine
+    # ----------------------------------
+
+    def detect(
+        self,
+        transcript,
+        audio_path
+    ):
+
+        print(
+            "[INFO] Highlight Detection V2"
+        )
+
+        duration = transcript["duration"]
+
+        audio_features = (
+            self.load_audio_features(
+                audio_path
+            )
+        )
+
+        candidates = []
+
+        print(
+            "[INFO] Analysing content..."
+        )
+
+        for window_size in (
+            self.candidate_durations
+        ):
+
+            for start in np.arange(
+                0,
+                duration,
+                self.scan_step
+            ):
+
+                end = min(
+                    start + window_size,
+                    duration
+                )
+
+                if (
+                    end - start
+                    < self.min_duration
+                ):
+                    continue
+
+                start_adjusted, end_adjusted = (
+                    self.adjust_boundaries(
+                        transcript,
+                        start,
+                        end
+                    )
+                )
+
+                candidate = self.score_window(
+
+                    start_adjusted,
+
+                    end_adjusted,
+
+                    transcript,
+
+                    audio_features
+                )
+
+                if candidate is None:
+                    continue
+
+                if (
+                    candidate["score"]
+                    >= self.min_score
+                ):
+
+                    candidates.append(
+                        candidate
+                    )
+
+        candidates.sort(
+            key=lambda clip: clip["score"],
+            reverse=True
+        )
+
+        selected = []
+
+        rejected_overlap = 0
+        rejected_similarity = 0
+
+        for candidate in candidates:
+
+            overlapping = any(
+
+                self.overlap_ratio(
+                    candidate,
+                    existing
+                ) > self.max_overlap
+
+                for existing in selected
+            )
+
+            if overlapping:
+
+                rejected_overlap += 1
+
+                continue
+
+            similar = any(
+
+                self.analyzer.text_similarity(
+
+                    candidate["transcript"],
+
+                    existing["transcript"]
+
+                ) > self.max_text_similarity
+
+                for existing in selected
+            )
+
+            if similar:
+
+                rejected_similarity += 1
+
+                continue
+
+            selected.append(candidate)
+
+            if len(selected) >= self.max_clips:
+                break
+
+        for rank, candidate in enumerate(
+            selected,
+            start=1
+        ):
+
+            candidate["rank"] = rank
+
+        print(
+            f"[SUCCESS] Qualifying candidates: "
+            f"{len(candidates)}"
+        )
+
+        print(
+            f"[INFO] Overlap rejections: "
+            f"{rejected_overlap}"
+        )
+
+        print(
+            f"[INFO] Similarity rejections: "
+            f"{rejected_similarity}"
+        )
+
+        print(
+            f"[SUCCESS] Selected highlights: "
+            f"{len(selected)}"
+        )
+
+        return selected

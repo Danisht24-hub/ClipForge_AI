@@ -1,0 +1,399 @@
+import json
+import shutil
+import subprocess
+import tempfile
+
+from pathlib import Path
+
+from pipeline.subtitles import SubtitleGenerator
+from pipeline.vertical_layout import VerticalLayout
+
+
+class VideoEditor:
+
+    def __init__(self, config):
+
+        self.config = config
+
+        self.video_config = config["video"]
+
+        self.render_config = config.get(
+            "rendering", {}
+        )
+
+        self.quality_config = config.get(
+            "quality", {}
+        )
+
+        self.subtitle_generator = SubtitleGenerator(
+            config["subtitles"]
+        )
+
+        self.layout = VerticalLayout(config)
+
+    # --------------------------------------
+    # Encoder settings
+    # --------------------------------------
+
+    def encoder_arguments(self, encoder):
+
+        if encoder == "h264_nvenc":
+
+            return [
+                "-c:v", "h264_nvenc",
+
+                "-preset",
+                str(
+                    self.video_config.get(
+                        "gpu_preset", "p4"
+                    )
+                ),
+
+                "-cq",
+                str(
+                    self.video_config.get(
+                        "gpu_cq", 21
+                    )
+                )
+            ]
+
+        return [
+            "-c:v", "libx264",
+
+            "-preset",
+            self.video_config.get(
+                "cpu_preset", "fast"
+            ),
+
+            "-crf",
+            str(
+                self.video_config.get(
+                    "cpu_crf", 20
+                )
+            )
+        ]
+
+    # --------------------------------------
+    # Build FFmpeg command
+    # --------------------------------------
+
+    def build_command(
+        self,
+        video_path,
+        start,
+        duration,
+        subtitle_path,
+        output_path,
+        encoder
+    ):
+
+        layout_filter = self.layout.build_filter()
+
+        full_filter = (
+            layout_filter
+            + ";[vertical]ass=filename="
+            + subtitle_path
+            + "[final]"
+        )
+
+        command = [
+            "ffmpeg",
+            "-hide_banner",
+            "-nostdin",
+            "-y",
+
+            "-ss", str(start),
+
+            "-i", str(video_path),
+
+            "-t", str(duration),
+
+            "-filter_complex_threads", "2",
+
+            "-filter_complex", full_filter,
+
+            "-map", "[final]",
+
+            "-map", "0:a:0?"
+        ]
+
+        command.extend(
+            self.encoder_arguments(encoder)
+        )
+
+        command.extend([
+            "-c:a", "aac",
+
+            "-b:a",
+            self.render_config.get(
+                "audio_bitrate", "192k"
+            ),
+
+            "-r",
+            str(
+                self.video_config.get("fps", 30)
+            ),
+
+            "-pix_fmt",
+            self.render_config.get(
+                "pixel_format", "yuv420p"
+            ),
+
+            "-movflags", "+faststart",
+
+            str(output_path)
+        ])
+
+        return command
+
+    # --------------------------------------
+    # Render individual highlight
+    # --------------------------------------
+
+    def render_clip(
+        self,
+        video_path,
+        transcript,
+        highlight,
+        output_directory
+    ):
+
+        video_path = Path(video_path).resolve()
+
+        output_directory = Path(
+            output_directory
+        ).resolve()
+
+        output_directory.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        rank = highlight["rank"]
+
+        start = highlight["start"]
+
+        end = highlight["end"]
+
+        duration = end - start
+
+        output_path = (
+            output_directory
+            / f"{video_path.stem}_short_{rank:02d}.mp4"
+        )
+
+        subtitle_path = Path(
+            "output/subtitles"
+        ) / (
+            f"{video_path.stem}_short_{rank:02d}.ass"
+        )
+
+        self.subtitle_generator.generate_ass(
+            transcript,
+            subtitle_path,
+            start_time=start,
+            end_time=end
+        )
+
+        encoder = self.video_config.get(
+            "encoder", "h264_nvenc"
+        )
+
+        fallback = self.video_config.get(
+            "fallback_encoder", "libx264"
+        )
+
+        print("\n" + "=" * 60)
+
+        print(f"[INFO] Rendering highlight #{rank}")
+
+        print(f"[INFO] Start: {start:.2f}s")
+
+        print(f"[INFO] End: {end:.2f}s")
+
+        print(f"[INFO] Duration: {duration:.2f}s")
+
+        print(f"[INFO] Score: {highlight['score']:.4f}")
+
+        # Temporary working directory avoids
+        # Windows drive-letter escaping issues
+        # in FFmpeg subtitle filters.
+
+        with tempfile.TemporaryDirectory() as temp:
+
+            temp_path = Path(temp)
+
+            shutil.copy2(
+                subtitle_path,
+                temp_path / "captions.ass"
+            )
+
+            command = self.build_command(
+                video_path,
+                start,
+                duration,
+                "captions.ass",
+                output_path,
+                encoder
+            )
+
+            used_encoder = encoder
+
+            try:
+
+                subprocess.run(
+                    command,
+                    cwd=temp,
+                    check=True
+                )
+
+            except subprocess.CalledProcessError:
+
+                if encoder == fallback:
+                    raise
+
+                print(
+                    "[WARNING] Primary encoder failed."
+                )
+
+                print(
+                    f"[INFO] Switching to {fallback}"
+                )
+
+                command = self.build_command(
+                    video_path,
+                    start,
+                    duration,
+                    "captions.ass",
+                    output_path,
+                    fallback
+                )
+
+                subprocess.run(
+                    command,
+                    cwd=temp,
+                    check=True
+                )
+
+                used_encoder = fallback
+
+        if (
+            not output_path.is_file()
+            or output_path.stat().st_size == 0
+        ):
+
+            raise RuntimeError(
+                "Rendering produced an empty output."
+            )
+
+        print(
+            f"[SUCCESS] Video saved: {output_path}"
+        )
+
+        return {
+            "rank": rank,
+            "start": start,
+            "end": end,
+            "duration": duration,
+            "score": highlight["score"],
+            "encoder": used_encoder,
+            "video": str(output_path),
+            "subtitles": str(subtitle_path)
+        }
+
+    # --------------------------------------
+    # Render all qualifying highlights
+    # --------------------------------------
+
+    def render_all(
+        self,
+        video_path,
+        transcript,
+        highlights,
+        output_directory
+    ):
+
+        minimum_score = self.quality_config.get(
+            "min_highlight_score", 0.50
+        )
+
+        minimum_duration = self.quality_config.get(
+            "min_clip_duration", 20
+        )
+
+        maximum_duration = self.quality_config.get(
+            "max_clip_duration", 60
+        )
+
+        results = []
+
+        for highlight in highlights:
+
+            if highlight["score"] < minimum_score:
+
+                print(
+                    f"[SKIP] Highlight "
+                    f"#{highlight['rank']}: low score"
+                )
+
+                continue
+
+            if not (
+                minimum_duration
+                <= highlight["duration"]
+                <= maximum_duration
+            ):
+
+                print(
+                    f"[SKIP] Highlight "
+                    f"#{highlight['rank']}: duration"
+                )
+
+                continue
+
+            try:
+
+                result = self.render_clip(
+                    video_path,
+                    transcript,
+                    highlight,
+                    output_directory
+                )
+
+                results.append(result)
+
+            except Exception as error:
+
+                print(
+                    f"[ERROR] Highlight "
+                    f"#{highlight['rank']}: {error}"
+                )
+
+        return results
+
+    # --------------------------------------
+    # Save rendering report
+    # --------------------------------------
+
+    @staticmethod
+    def save_report(results, output_path):
+
+        output_path = Path(output_path)
+
+        output_path.parent.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        output_path.write_text(
+            json.dumps(
+                results,
+                indent=4,
+                ensure_ascii=False
+            ),
+            encoding="utf-8"
+        )
+
+        print(
+            f"[SUCCESS] Report saved: {output_path}"
+        )

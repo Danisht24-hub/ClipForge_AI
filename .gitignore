@@ -1,0 +1,92 @@
+# ==========================================
+# ClipForge AI - Git Ignore
+# ==========================================
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Authentication and secrets
+credentials/
+client_secrets*.json
+token.json
+token*.json
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local configuration
+/config.yaml
+!config.example.yaml
+
+# SQLite databases
+database/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Downloaded media and generated assets
+data/
+output/
+logs/
+temp/
+tmp/
+*.log
+*.part
+*.ytdl
+
+# AI models and weights
+models/
+*.onnx
+*.pt
+*.pth
+*.safetensors
+*.bin
+.cache/
+
+# Media files
+*.mp4
+*.mkv
+*.webm
+*.avi
+*.mov
+*.wav
+*.mp3
+*.m4a
+
+# Generated transcripts and captions
+*.ass
+*.srt
+*.vtt
+
+# IDE settings
+.vscode/
+.idea/
+
+# Operating system
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local dependency snapshot
+requirements_full.txt
+
+# Coverage
+.coverage
+htmlcov/

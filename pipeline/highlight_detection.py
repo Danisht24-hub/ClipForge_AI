@@ -1,0 +1,487 @@
+import json
+import re
+from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+
+
+class HighlightDetector:
+
+    def __init__(self, config):
+
+        self.config = config
+
+        self.min_duration = config.get("min_duration", 20)
+        self.max_duration = config.get("max_duration", 45)
+        self.preferred_duration = config.get(
+            "preferred_duration", 35
+        )
+
+        self.max_clips = config.get("max_clips", 5)
+        self.scan_step = config.get("scan_step", 5)
+        self.min_score = config.get("min_score", 0.35)
+        self.max_overlap = config.get("max_overlap", 0.20)
+
+        self.boundary_tolerance = config.get(
+            "boundary_tolerance", 3
+        )
+
+        self.hop_seconds = config.get(
+            "audio_hop_seconds", 0.25
+        )
+
+        self.weights = config["weights"]
+
+        self.keywords = config.get(
+            "reaction_keywords", []
+        )
+
+    # -------------------------------------
+    # Load audio
+    # -------------------------------------
+
+    def load_audio_features(self, audio_path):
+
+        print("[INFO] Analysing audio intensity...")
+
+        audio, sample_rate = sf.read(
+            audio_path,
+            dtype="float32"
+        )
+
+        if audio.ndim > 1:
+            audio = audio.mean(axis=1)
+
+        if len(audio) == 0:
+            raise ValueError("Audio file is empty.")
+
+        hop = max(
+            1,
+            int(sample_rate * self.hop_seconds)
+        )
+
+        rms_values = []
+
+        for i in range(0, len(audio), hop):
+
+            chunk = audio[i:i + hop]
+
+            rms = np.sqrt(
+                np.mean(chunk ** 2)
+            )
+
+            rms_values.append(rms)
+
+        rms = np.asarray(rms_values)
+
+        low = np.percentile(rms, 10)
+        high = np.percentile(rms, 95)
+
+        if high - low < 1e-8:
+            normalized = np.zeros_like(rms)
+
+        else:
+            normalized = np.clip(
+                (rms - low) / (high - low),
+                0,
+                1
+            )
+
+        timestamps = (
+            np.arange(len(rms))
+            * hop / sample_rate
+        )
+
+        return {
+            "timestamps": timestamps,
+            "energy": normalized
+        }
+
+    # -------------------------------------
+    # Extract dialogue within a window
+    # -------------------------------------
+
+    @staticmethod
+    def get_words(transcript, start, end):
+
+        words = []
+
+        for segment in transcript["segments"]:
+
+            for word in segment.get("words", []):
+
+                midpoint = (
+                    word["start"] + word["end"]
+                ) / 2
+
+                if start <= midpoint < end:
+                    words.append(word)
+
+        return words
+
+    # -------------------------------------
+    # Reaction keyword scoring
+    # -------------------------------------
+
+    def keyword_score(self, text):
+
+        text = text.lower()
+
+        matches = 0
+
+        for keyword in self.keywords:
+
+            pattern = (
+                r"\b"
+                + re.escape(keyword.lower())
+                + r"\b"
+            )
+
+            matches += len(
+                re.findall(pattern, text)
+            )
+
+        return float(
+            1 - np.exp(-matches / 3)
+        )
+
+    # -------------------------------------
+    # Adjust clip boundaries
+    # -------------------------------------
+
+    def adjust_boundaries(
+        self,
+        transcript,
+        start,
+        end
+    ):
+
+        segments = transcript["segments"]
+        duration = transcript["duration"]
+
+        starts = [
+            s["start"]
+            for s in segments
+            if abs(s["start"] - start)
+            <= self.boundary_tolerance
+        ]
+
+        ends = [
+            s["end"]
+            for s in segments
+            if abs(s["end"] - end)
+            <= self.boundary_tolerance
+        ]
+
+        adjusted_start = min(
+            starts,
+            key=lambda x: abs(x - start),
+            default=start
+        )
+
+        adjusted_end = min(
+            ends,
+            key=lambda x: abs(x - end),
+            default=end
+        )
+
+        adjusted_start = max(
+            0, adjusted_start - 0.25
+        )
+
+        adjusted_end = min(
+            duration, adjusted_end + 0.40
+        )
+
+        length = adjusted_end - adjusted_start
+
+        if not (
+            self.min_duration
+            <= length
+            <= self.max_duration
+        ):
+            return start, end
+
+        return adjusted_start, adjusted_end
+
+    # -------------------------------------
+    # Evaluate candidate clip
+    # -------------------------------------
+
+    def score_window(
+        self,
+        start,
+        end,
+        transcript,
+        audio_features
+    ):
+
+        duration = end - start
+
+        words = self.get_words(
+            transcript,
+            start,
+            end
+        )
+
+        if not words:
+            return None
+
+        text = " ".join(
+            w["word"] for w in words
+        )
+
+        timestamps = audio_features["timestamps"]
+        energy = audio_features["energy"]
+
+        mask = (
+            (timestamps >= start)
+            & (timestamps < end)
+        )
+
+        window_energy = energy[mask]
+
+        if len(window_energy) == 0:
+            return None
+
+        # 1. Average audio energy
+
+        energy_score = float(
+            np.mean(window_energy)
+        )
+
+        # 2. High-intensity audio peaks
+
+        peak_score = float(
+            np.mean(window_energy >= 0.85)
+        )
+
+        peak_score = min(
+            peak_score * 3, 1.0
+        )
+
+        # 3. Reaction keywords
+
+        reaction_score = self.keyword_score(text)
+
+        # 4. Speech density
+
+        words_per_second = len(words) / duration
+
+        speech_score = min(
+            words_per_second / 3,
+            1.0
+        )
+
+        # 5. Transcription confidence
+
+        confidence_score = float(
+            np.mean([
+                w.get("probability", 0.5)
+                for w in words
+            ])
+        )
+
+        # 6. Dialogue boundary quality
+
+        segments = transcript["segments"]
+
+        start_distance = min(
+            abs(start - s["start"])
+            for s in segments
+        )
+
+        end_distance = min(
+            abs(end - s["end"])
+            for s in segments
+        )
+
+        boundary_score = (
+            np.exp(-start_distance)
+            + np.exp(-end_distance)
+        ) / 2
+
+        features = {
+            "audio_energy": energy_score,
+            "audio_peaks": peak_score,
+            "reaction_keywords": reaction_score,
+            "speech_density": speech_score,
+            "confidence": confidence_score,
+            "boundary_quality": float(
+                boundary_score
+            )
+        }
+
+        total_weight = sum(
+            self.weights.values()
+        )
+
+        final_score = sum(
+            features[name] * weight
+            for name, weight
+            in self.weights.items()
+        ) / total_weight
+
+        return {
+            "start": round(float(start), 3),
+            "end": round(float(end), 3),
+            "duration": round(float(duration), 3),
+            "score": round(float(final_score), 4),
+            "word_count": len(words),
+            "transcript": text,
+            "features": {
+                key: round(value, 4)
+                for key, value in features.items()
+            }
+        }
+
+    # -------------------------------------
+    # Prevent duplicate highlights
+    # -------------------------------------
+
+    @staticmethod
+    def overlap_ratio(first, second):
+
+        intersection = max(
+            0,
+            min(first["end"], second["end"])
+            - max(first["start"], second["start"])
+        )
+
+        shortest = min(
+            first["duration"],
+            second["duration"]
+        )
+
+        return (
+            intersection / shortest
+            if shortest > 0 else 0
+        )
+
+    # -------------------------------------
+    # Main detection pipeline
+    # -------------------------------------
+
+    def detect(self, transcript, audio_path):
+
+        duration = transcript["duration"]
+
+        audio_features = self.load_audio_features(
+            audio_path
+        )
+
+        candidates = []
+
+        window_sizes = sorted(set([
+            self.min_duration,
+            self.preferred_duration,
+            self.max_duration
+        ]))
+
+        print("[INFO] Scanning candidate highlights...")
+
+        for window_size in window_sizes:
+
+            for start in np.arange(
+                0,
+                duration,
+                self.scan_step
+            ):
+
+                end = min(
+                    start + window_size,
+                    duration
+                )
+
+                if end - start < self.min_duration:
+                    continue
+
+                start_adjusted, end_adjusted = (
+                    self.adjust_boundaries(
+                        transcript,
+                        start,
+                        end
+                    )
+                )
+
+                candidate = self.score_window(
+                    start_adjusted,
+                    end_adjusted,
+                    transcript,
+                    audio_features
+                )
+
+                if candidate is not None:
+
+                    if candidate["score"] >= self.min_score:
+                        candidates.append(candidate)
+
+        candidates.sort(
+            key=lambda x: x["score"],
+            reverse=True
+        )
+
+        selected = []
+
+        for candidate in candidates:
+
+            duplicate = any(
+                self.overlap_ratio(
+                    candidate, existing
+                ) > self.max_overlap
+                for existing in selected
+            )
+
+            if duplicate:
+                continue
+
+            selected.append(candidate)
+
+            if len(selected) >= self.max_clips:
+                break
+
+        for index, clip in enumerate(
+            selected, start=1
+        ):
+            clip["rank"] = index
+
+        print(
+            f"[SUCCESS] Evaluated "
+            f"{len(candidates)} qualifying candidates"
+        )
+
+        print(
+            f"[SUCCESS] Selected "
+            f"{len(selected)} highlights"
+        )
+
+        return selected
+
+    # -------------------------------------
+    # Save highlight results
+    # -------------------------------------
+
+    @staticmethod
+    def save(highlights, output_path):
+
+        output_path = Path(output_path)
+
+        output_path.parent.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        output_path.write_text(
+            json.dumps(
+                highlights,
+                indent=4,
+                ensure_ascii=False
+            ),
+            encoding="utf-8"
+        )
+
+        print(
+            f"[SUCCESS] Highlights saved: "
+            f"{output_path}"
+        )

@@ -1,0 +1,614 @@
+# ClipForge AI
+
+### AI-Powered Video Clipping and Automated Publishing Framework
+
+![Version](https://img.shields.io/badge/version-0.3.0-blue)
+![Python](https://img.shields.io/badge/Python-3.13-blue?logo=python)
+![FFmpeg](https://img.shields.io/badge/FFmpeg-Video%20Processing-green?logo=ffmpeg)
+![CUDA](https://img.shields.io/badge/NVIDIA-CUDA-76B900?logo=nvidia)
+![SQLite](https://img.shields.io/badge/Database-SQLite-blue?logo=sqlite)
+![YouTube](https://img.shields.io/badge/YouTube-Data%20API%20v3-red?logo=youtube)
+![License](https://img.shields.io/badge/License-MIT-yellow)
+![Status](https://img.shields.io/badge/Status-Alpha-orange)
+
+ClipForge AI is a modular, AI-powered video processing and publishing
+framework designed to transform long-form videos into short-form
+vertical content.
+
+The framework combines automated transcription, heuristic highlight
+detection, animated subtitles, GPU-accelerated video rendering,
+metadata generation, persistent publishing queues, and YouTube API
+integration into a unified pipeline.
+
+ClipForge AI is designed for local execution, with online connectivity
+required primarily for remote video ingestion and publishing.
+
+---
+
+## Features
+
+### Video Ingestion
+
+- Local video file processing
+- Remote video ingestion using yt-dlp
+- Automatic source metadata extraction
+- Configurable video resolution
+- YouTube JavaScript challenge support through Deno
+
+### AI Transcription
+
+- Faster-whisper transcription engine
+- Word-level timestamps
+- CPU inference support
+- NVIDIA CUDA inference support
+- Configurable model size and compute precision
+- Persistent transcription caching
+
+### Highlight Detection
+
+- Multiple highlight detection implementations
+- Audio-based scoring
+- Transcript-based scoring
+- Content analysis
+- Configurable clip duration
+- Configurable highlight thresholds
+- Experimental visual analysis
+
+### Automatic Video Editing
+
+- Vertical 1080 × 1920 output
+- Original video framing preservation
+- Blurred-background composition
+- Animated word-by-word captions
+- Active-word highlighting
+- Configurable subtitle positioning
+- ASS and SRT subtitle generation
+
+### Hardware Acceleration
+
+- NVIDIA NVENC video encoding
+- CUDA-based transcription support
+- CPU encoding fallback
+- Configurable rendering parameters
+
+### Metadata Generation
+
+- Automatic clip titles
+- Transcript-derived descriptions
+- Category assignment
+- Hashtag generation
+- Source attribution
+- Structured JSON metadata
+
+### Publishing Infrastructure
+
+- Persistent SQLite publishing queue
+- Manual and automatic approval support
+- SHA-256 file-based duplicate detection
+- Video integrity verification
+- Content-addressed publishing storage
+- YouTube OAuth 2.0 authentication
+- Automatic access token refresh
+- Resumable YouTube uploads
+- Private upload support
+- Upload status tracking
+- Configurable upload intervals
+- Rolling daily upload limits
+- Continuous publishing worker
+- Pre-upload network fault handling
+- Exponential connection backoff
+- Persistent application logging
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart TD
+
+    A[Local Video] --> C[Video Ingestion]
+    B[Authorized Remote Video] --> C
+
+    C --> D[Audio Extraction]
+    D --> E[Faster Whisper Transcription]
+
+    E --> F[Highlight Detection]
+    F --> G[Vertical Video Editor]
+
+    G --> H[Animated Subtitles]
+    H --> I[GPU / CPU Video Rendering]
+
+    I --> J[Metadata Generation]
+
+    J --> K[SQLite Publishing Queue]
+
+    K --> L{Approval and Eligibility}
+
+    L -->|Approved| M[Publishing Worker]
+    L -->|Pending| K
+
+    M --> N[File Integrity Verification]
+    N --> O[Publishing Storage]
+
+    O --> P[Network Verification]
+    P --> Q[YouTube OAuth Authentication]
+
+    Q --> R[Resumable Upload]
+
+    R --> S[YouTube]
+    R --> T[Database Status Update]
+```
+
+---
+
+## Project Structure
+
+```text
+ClipForge-AI/
+│
+├── pipeline/
+│   ├── __init__.py
+│   ├── audio_extraction.py
+│   ├── transcription.py
+│   ├── content_analysis.py
+│   ├── highlight_detection.py
+│   ├── highlight_detection_v2.py
+│   ├── visual_analysis.py
+│   ├── vertical_layout.py
+│   ├── subtitles.py
+│   ├── video_editor.py
+│   ├── video_ingestion.py
+│   ├── metadata_generator.py
+│   ├── publishing_queue.py
+│   ├── publishing_storage.py
+│   ├── publishing_worker.py
+│   ├── network_manager.py
+│   ├── youtube_auth.py
+│   └── youtube_uploader.py
+│
+├── main.py
+├── publishing_worker.py
+│
+├── config.example.yaml
+├── requirements.txt
+├── README.md
+├── ROADMAP.md
+├── CHANGELOG.md
+├── LICENSE
+└── .gitignore
+```
+
+Runtime directories such as downloaded media, credentials, models,
+databases, generated videos, and logs are excluded from version control.
+
+---
+
+## Technology Stack
+
+| Component | Technology |
+|---|---|
+| Programming language | Python |
+| AI transcription | Faster-whisper |
+| Inference engine | CTranslate2 |
+| Video processing | FFmpeg |
+| Computer vision | OpenCV |
+| Audio analysis | Librosa |
+| GPU computing | NVIDIA CUDA |
+| Deep learning runtime | cuDNN |
+| Hardware encoding | NVIDIA NVENC |
+| Video ingestion | yt-dlp |
+| JavaScript runtime | Deno |
+| Persistent storage | SQLite |
+| Authentication | OAuth 2.0 |
+| Publishing | YouTube Data API v3 |
+| Configuration | YAML |
+
+---
+
+## Installation
+
+### Prerequisites
+
+- Python 3.13 recommended
+- Git
+- FFmpeg
+- Deno for supported YouTube extraction workflows
+- Internet access for initial model downloads
+- NVIDIA GPU optional
+
+For GPU transcription, compatible NVIDIA drivers, CUDA 12
+runtime libraries, and cuDNN 9 are required.
+
+### Clone the Repository
+
+```bash
+git clone <repository-url>
+cd ClipForge-AI
+```
+
+### Create a Virtual Environment
+
+Windows PowerShell:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+```
+
+### Install Python Dependencies
+
+```bash
+python -m pip install -r requirements.txt
+```
+
+### Configure the Application
+
+```powershell
+Copy-Item config.example.yaml config.yaml
+```
+
+Modify `config.yaml` according to your hardware and preferences.
+
+### Verify FFmpeg
+
+```bash
+ffmpeg -version
+ffprobe -version
+```
+
+### Verify Deno
+
+```bash
+deno --version
+```
+
+---
+
+## GPU Configuration
+
+ClipForge AI supports NVIDIA GPU acceleration for transcription
+and video encoding.
+
+### CPU Transcription
+
+```yaml
+transcription:
+  model: small
+  device: cpu
+  compute_type: int8
+```
+
+### GPU Transcription
+
+```yaml
+transcription:
+  model: small
+  device: cuda
+  compute_type: int8_float16
+```
+
+Verify the required CUDA and cuDNN runtime libraries before
+enabling GPU inference.
+
+On Windows:
+
+```powershell
+where.exe cublas64_12.dll
+where.exe cublasLt64_12.dll
+where.exe cudnn64_9.dll
+```
+
+Run the GPU diagnostic script:
+
+```bash
+python test_gpu.py
+```
+
+NVENC encoding and CUDA transcription are separate acceleration
+mechanisms and should be verified independently.
+
+---
+
+## Usage
+
+### Generate Shorts From a Local Video
+
+```bash
+python main.py --input "data/raw/video.mp4"
+```
+
+### Specify Content Category
+
+```bash
+python main.py --input "data/raw/video.mp4" --category podcast
+```
+
+### Specify Maximum Number of Clips
+
+```bash
+python main.py --input "data/raw/video.mp4" --max-clips 5
+```
+
+### Select Highlight Detection Algorithm
+
+```bash
+python main.py --input "data/raw/video.mp4" --detector v2
+```
+
+### Process an Authorized Remote Video
+
+```bash
+python main.py --url "AUTHORIZED_VIDEO_URL" --category general
+```
+
+### Regenerate Intermediate Results
+
+```bash
+python main.py --input "data/raw/video.mp4" --force
+```
+
+The force option bypasses cached intermediate results.
+
+Avoid overwriting files that are already registered in the
+publishing queue.
+
+---
+
+## Publishing Queue
+
+Generated clips can be registered in a persistent SQLite database.
+
+### Queue Statistics
+
+```bash
+python test_queue.py --stats
+```
+
+### List Queued Videos
+
+```bash
+python test_queue.py --list
+```
+
+### Approve a Clip
+
+```bash
+python test_queue.py --approve 1
+```
+
+### Reject a Clip
+
+```bash
+python test_queue.py --reject 1
+```
+
+### List Approved Clips
+
+```bash
+python test_queue.py --list --status approved
+```
+
+### Queue Lifecycle
+
+```mermaid
+stateDiagram-v2
+
+    [*] --> pending_review
+
+    pending_review --> approved
+    pending_review --> rejected
+
+    approved --> rejected
+    approved --> uploading
+
+    uploading --> uploaded
+    uploading --> failed
+
+    uploaded --> published
+```
+
+The published state is reserved for confirmed public publication.
+The current uploader performs private uploads only.
+
+---
+
+## YouTube API Configuration
+
+YouTube publishing requires a Google Cloud project with the
+YouTube Data API v3 enabled.
+
+1. Create a Google Cloud project.
+2. Enable YouTube Data API v3.
+3. Configure Google Auth Platform.
+4. Add the authorized Google account as a test user if applicable.
+5. Create a Desktop OAuth client.
+6. Download the OAuth client credentials.
+7. Save the credentials locally as:
+
+```text
+credentials/client_secrets.json
+```
+
+Run the authentication script:
+
+```bash
+python test_youtube_auth.py
+```
+
+Verify unattended authentication:
+
+```bash
+python test_youtube_auth.py --non-interactive
+```
+
+Authentication tokens are generated locally and must never be
+committed to version control.
+
+OAuth testing-mode authorizations may require periodic
+reauthorization.
+
+---
+
+## Manual Upload Testing
+
+Perform a dry run:
+
+```bash
+python test_youtube_upload.py --id 1
+```
+
+Execute an authorized private upload:
+
+```bash
+python test_youtube_upload.py --id 1 --execute
+```
+
+---
+
+## Automated Publishing Worker
+
+The publishing worker automatically selects approved videos,
+verifies file integrity, checks upload limits, and uploads eligible
+videos to YouTube.
+
+### Dry Run
+
+```bash
+python publishing_worker.py --run-once
+```
+
+### Single Upload Execution
+
+```bash
+python publishing_worker.py --run-once --execute
+```
+
+### Continuous Operation
+
+```bash
+python publishing_worker.py --continuous --execute
+```
+
+Automatic uploading must be explicitly enabled in the local
+configuration.
+
+```yaml
+publishing:
+  auto_approve: false
+  auto_upload: true
+  max_uploads_per_day: 3
+  upload_interval_hours: 4
+  check_interval_seconds: 60
+```
+
+The connected YouTube channel should also be explicitly configured
+before enabling automatic uploads.
+
+Only approved clips are eligible for publishing.
+
+---
+
+## Network Fault Handling
+
+ClipForge AI includes pre-upload connectivity checks and
+exponential backoff for supported network failures.
+
+The network manager monitors connectivity to the relevant Google
+API endpoints.
+
+Test connectivity using:
+
+```bash
+python test_network.py
+```
+
+The continuous worker is designed to retry temporary connection
+failures while avoiding automatic retries of uploads with
+uncertain completion status.
+
+---
+
+## Development Environment
+
+Initial development and testing have been performed using:
+
+- Windows
+- Python 3.13
+- NVIDIA GeForce RTX 2050
+- FFmpeg with NVENC support
+- CUDA Toolkit 12.8
+- cuDNN 9
+
+Cross-platform compatibility and clean-environment installation
+testing are planned for future releases.
+
+---
+
+## Current Limitations
+
+ClipForge AI is currently an alpha-stage project.
+
+- Highlight selection is primarily heuristic.
+- Fully autonomous source monitoring is not yet implemented.
+- Public video publishing is not yet implemented.
+- File-hash deduplication does not detect all semantically
+  equivalent video clips.
+- Persistent recovery of interrupted uploads is not yet implemented.
+- Automated outage recovery requires additional integration testing.
+- The publishing worker is intended for single-instance operation.
+- GPU inference performance requires further benchmarking.
+- Publishing storage currently archives videos before uploading,
+  rather than at initial queue registration.
+- A graphical dashboard is not yet available.
+
+---
+
+## Responsible Use
+
+ClipForge AI is intended for processing content that the operator
+owns or has permission to download, modify, and redistribute.
+
+Source attribution alone does not grant redistribution rights.
+
+Users are responsible for compliance with applicable copyright law,
+platform terms, API policies, and content publishing requirements.
+
+The framework does not grant permission to reuse third-party content.
+
+---
+
+## Roadmap
+
+Planned development includes:
+
+- Automatic source monitoring
+- Persistent video processing jobs
+- Automatic processing workers
+- Central pipeline orchestration
+- Persistent upload recovery
+- Content-level duplicate detection
+- Advanced highlight intelligence
+- Intelligent visual editing
+- Multi-channel publishing
+- Performance analytics
+- Graphical dashboard
+
+See [ROADMAP.md](ROADMAP.md) for detailed development plans.
+
+---
+
+## License
+
+MIT License.
+
+See [LICENSE](LICENSE) for details.
+
+---
+
+## Author
+
+Developed by Abhishek Kumar.
+
+ClipForge AI is an independent engineering project exploring
+artificial intelligence, GPU-accelerated multimedia processing,
+and automated content publishing infrastructure.
