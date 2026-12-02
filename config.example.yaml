@@ -1,6 +1,6 @@
 project:
   name: ClipForge AI
-  version: "0.1.0"
+  version: "0.3.0"
 
 transcription:
   model: small
@@ -336,3 +336,34 @@ network:
   initial_delay: 15
 
   max_delay: 300
+# ==========================================
+# Automatic Source Monitoring Configuration
+# ==========================================
+
+source_monitor:
+
+  enabled: false
+
+  sources_file: "sources.yaml"
+
+  database_path: "database/source_registry.db"
+
+  check_interval_seconds: 300
+
+  max_videos_per_source: 15
+
+  request_timeout_seconds: 30
+
+  max_retries: 3
+
+  retry_delay_seconds: 15
+
+  max_retry_delay_seconds: 300
+
+  first_run_policy: baseline
+
+  discover_videos: true
+
+  discover_shorts: false
+
+  discover_livestreams: false

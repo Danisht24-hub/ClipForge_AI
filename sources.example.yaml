@@ -1,0 +1,65 @@
+# ==========================================
+# ClipForge AI - Source Configuration
+# ==========================================
+
+version: 1
+
+sources:
+
+  - id: example_gaming
+
+    name: "Example Gaming Channel"
+
+    platform: youtube
+
+    enabled: false
+
+    channel_id: "REPLACE_WITH_CHANNEL_ID"
+
+    channel_url: null
+
+    category: gaming
+
+    detector: v1
+
+    max_clips: 5
+
+    min_duration_seconds: 120
+
+    max_duration_seconds: 14400
+
+    check_interval_seconds: 300
+
+    reuse_authorized: false
+
+    source_credit: "Example Gaming Channel"
+
+
+  - id: example_podcast
+
+    name: "Example Podcast Channel"
+
+    platform: youtube
+
+    enabled: false
+
+    channel_id: "REPLACE_WITH_CHANNEL_ID"
+
+    channel_url: null
+
+    category: podcast
+
+    detector: v2
+
+    max_clips: 5
+
+    min_duration_seconds: 300
+
+    max_duration_seconds: 14400
+
+    check_interval_seconds: 600
+
+    reuse_authorized: false
+
+    source_credit: "Example Podcast Channel"
+    

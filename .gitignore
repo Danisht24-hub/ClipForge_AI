@@ -90,3 +90,5 @@ requirements_full.txt
 # Coverage
 .coverage
 htmlcov/
+# Local source monitoring configuration
+sources.yaml
