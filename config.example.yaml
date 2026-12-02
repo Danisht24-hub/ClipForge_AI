@@ -1,6 +1,6 @@
 project:
   name: ClipForge AI
-  version: "0.3.0"
+  version: "0.4.0-alpha"
 
 transcription:
   model: small
@@ -187,7 +187,7 @@ visual_analysis:
     motion_spikes: 0.30
 pipeline:
   name: ClipForge AI
-  version: "0.3.0"
+  version: "0.4.0-alpha"
 
   highlight_detector: v1
 
@@ -295,6 +295,22 @@ publishing:
 
   privacy_status: "private"
 
+  # Persistent upload recovery
+  recovery_enabled: true
+
+  max_upload_attempts: 5
+
+  retry_delay_seconds: 60
+
+  max_retry_delay_seconds: 1800
+
+  persist_upload_sessions: true
+
+  require_manual_reconciliation: true
+
+  require_reuse_authorization: true
+
+  worker_lock: "database/publishing_worker.lock"
 # ==========================================
 # YouTube API Configuration
 # ==========================================
@@ -367,3 +383,98 @@ source_monitor:
   discover_shorts: false
 
   discover_livestreams: false
+# ==========================================
+# Automatic Video Processing
+# ==========================================
+
+processing:
+
+  enabled: false
+
+  database_path: "database/processing_queue.db"
+
+  check_interval_seconds: 15
+
+  max_concurrent_jobs: 1
+
+  default_priority: 100
+
+  max_attempts: 3
+
+  retry_delay_seconds: 60
+
+  max_retry_delay_seconds: 900
+
+  job_timeout_seconds: 7200
+
+  heartbeat_interval_seconds: 30
+
+  stale_job_timeout_seconds: 180
+
+  scheduler_batch_size: 100
+
+  require_reuse_authorization: true
+
+  require_metadata_verification: true
+
+  auto_enqueue: false
+
+  auto_process: false
+
+  cleanup_raw_after_processing: false
+
+  cleanup_audio_after_processing: false
+
+  retain_failed_jobs: true
+
+  worker_id: "clipforge-worker-01"
+
+  workspace_directory: "data/processing"
+
+  log_directory: "logs/processing"
+
+  metadata_timeout_seconds: 60
+
+  shutdown_grace_seconds: 15
+
+  poll_interval_seconds: 2
+
+# ==========================================
+# Central Application Orchestrator
+# ==========================================
+
+orchestrator:
+
+  enabled: false
+
+  instance_lock: "database/orchestrator.lock"
+
+  state_file: "database/orchestrator_state.json"
+
+  log_directory: "logs/orchestrator"
+
+  poll_interval_seconds: 2
+
+  scheduler_interval_seconds: 30
+
+  handoff_interval_seconds: 30
+
+  health_interval_seconds: 15
+
+  restart_delay_seconds: 10
+
+  max_restart_delay_seconds: 300
+
+  shutdown_timeout_seconds: 45
+
+  services:
+
+    source_monitor: true
+
+    processing_scheduler: true
+
+    processing_worker: true
+
+    publishing_handoff: true
+
+    publishing_worker: false

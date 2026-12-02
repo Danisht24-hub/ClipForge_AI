@@ -32,6 +32,8 @@ Status: Alpha / Active Development
 
 ## Part II — Autonomous Infrastructure
 
+Phases 18–22 have implementations in the development branch and local component tests. Remaining unchecked items indicate integration or production validation, not necessarily absent code. Phase 23 is not started.
+
 ### Phase 18 — Source Monitoring
 
 - [ ] Configurable source registry

@@ -92,3 +92,8 @@ requirements_full.txt
 htmlcov/
 # Local source monitoring configuration
 sources.yaml
+/tests.zip
+/pipeline.zip
+/ClipForge_Audit.zip
+/ClipForge_Tests.zip
+/ClipForge_stabilization_patch*.zip

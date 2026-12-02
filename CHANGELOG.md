@@ -3,6 +3,13 @@
 All notable development milestones of ClipForge AI are documented
 in this file.
 
+## [Unreleased] — Autonomous infrastructure
+
+- Added source monitoring, persistent processing jobs, isolated processing workers and orchestration (Phases 18–21).
+- Added persistent upload recovery, reconciliation, and publishing handoff (Phase 22).
+- Hardened queue synchronization, clip path validation, upload recovery locking and diagnostic safety.
+- Local Phase 19–22 baseline: 82 reported checks passed before stabilization. Live resumable upload, Windows process-tree crash recovery, GPU inference and unattended end-to-end operation remain unverified.
+
 ## [0.3.0] - 2026-11-30
 
 ### Added

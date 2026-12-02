@@ -91,56 +91,8 @@ def main():
 
         return
 
-    uploader.connect()
-
-    if not queue.mark_uploading(args.id):
-
-        raise RuntimeError(
-            "Unable to reserve clip for upload"
-        )
-
-    try:
-
-        result = uploader.upload(clip)
-
-    except Exception as error:
-
-        queue.mark_failed(
-            args.id,
-            str(error)
-        )
-
-        print(f"[UPLOAD FAILED] {error}")
-
-        raise
-
-    saved = queue.mark_uploaded(
-        args.id,
-        result["youtube_video_id"],
-        result["youtube_url"]
-    )
-
-    if not saved:
-
-        raise RuntimeError(
-            "Upload succeeded but database update failed. "
-            f"Recover using video ID: "
-            f"{result['youtube_video_id']}"
-        )
-
-    print("\nUPLOAD RESULT")
-
-    print(
-        json.dumps(
-            result,
-            indent=4
-        )
-    )
-
-    print("\n[SUCCESS] Database updated")
+    parser.error("Direct upload is disabled. Use publishing_service.py with the approved, authorized queue.")
 
 
 if __name__ == "__main__":
-
     main()
-    

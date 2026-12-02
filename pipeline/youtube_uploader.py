@@ -2,6 +2,7 @@ import time
 import hashlib
 
 from pathlib import Path
+from urllib.parse import urlparse
 
 from googleapiclient.http import MediaFileUpload
 from googleapiclient.errors import HttpError
@@ -218,15 +219,108 @@ class YouTubeUploader:
     # Upload video
     # =====================================
 
-    def upload(self, clip):
+    def upload(
+        self,
+        clip,
+        recovery_manager=None,
+        recovery_state=None,
+        authorization_check=None
+    ):
 
         if self.youtube is None:
-
             self.connect()
 
         video_path = self.verify_file(clip)
 
         body = self.prepare_metadata(clip)
+
+        queue_id = clip.get("id")
+
+        if recovery_manager is not None and queue_id is None:
+            raise ValueError("Queue ID is required for persistent recovery.")
+
+        media = MediaFileUpload(
+            str(video_path),
+            mimetype="video/mp4",
+            chunksize=self.chunk_size,
+            resumable=True
+        )
+
+        request = self.youtube.videos().insert(
+            part="snippet,status",
+            body=body,
+            media_body=media,
+            notifySubscribers=False
+        )
+
+        def check_authorization():
+            if authorization_check is not None:
+                authorization_check()
+
+        def validate_session(uri):
+            parsed = urlparse(uri)
+            host = parsed.hostname or ""
+            if (parsed.scheme != "https" or parsed.username or parsed.password
+                    or parsed.port not in (None, 443)
+                    or not (host == "googleapis.com" or host.endswith(".googleapis.com"))):
+                raise RuntimeError("Unexpected upload session endpoint.")
+
+        # Restore an existing resumable upload session.
+
+        if recovery_state and recovery_state.get("session_uri"):
+
+            validate_session(recovery_state["session_uri"])
+            request.resumable_uri = recovery_state["session_uri"]
+
+            request.resumable_progress = (
+                recovery_state.get("uploaded_bytes", 0)
+            )
+
+            # Force a server-side progress check before
+            # sending more video data.
+
+            request._in_error_state = True
+
+            print("[RECOVERY] Restoring existing upload session.")
+
+        response = None
+        retries = 0
+
+        start_time = time.perf_counter()
+
+        def persist_progress():
+
+            if recovery_manager is None:
+                return
+
+            session_uri = getattr(
+                request,
+                "resumable_uri",
+                None
+            )
+
+            if not session_uri:
+                return
+
+            validate_session(session_uri)
+            uploaded_bytes = int(
+                getattr(
+                    request,
+                    "resumable_progress",
+                    0
+                )
+            )
+
+            saved = recovery_manager.save_progress(
+                queue_id,
+                session_uri,
+                uploaded_bytes
+            )
+
+            if not saved:
+                raise RuntimeError(
+                    "Unable to persist upload session."
+                )
 
         print("=" * 65)
         print("YOUTUBE VIDEO UPLOAD")
@@ -236,51 +330,35 @@ class YouTubeUploader:
         print(f"File: {video_path.name}")
         print("Privacy: private")
 
-        file_size = (
-            video_path.stat().st_size
-            / (1024 * 1024)
-        )
-
-        print(f"File size: {file_size:.2f} MB")
-
-        media = MediaFileUpload(
-
-            str(video_path),
-
-            mimetype="video/mp4",
-
-            chunksize=self.chunk_size,
-
-            resumable=True
-
-        )
-
-        request = self.youtube.videos().insert(
-
-            part="snippet,status",
-
-            body=body,
-
-            media_body=media,
-
-            notifySubscribers=False
-
-        )
-
-        response = None
-        retries = 0
-
-        start_time = time.perf_counter()
+        # Open and persist the session separately, before next_chunk can send media.
+        if recovery_manager is not None and not request.resumable_uri:
+            check_authorization()
+            headers = dict(request.headers)
+            headers.update({
+                "X-Upload-Content-Type": media.mimetype(),
+                "X-Upload-Content-Length": str(media.size()),
+                "content-length": str(request.body_size),
+            })
+            resp, content = request.http.request(
+                request.uri, method=request.method, body=request.body, headers=headers
+            )
+            if resp.status != 200 or not resp.get("location"):
+                raise RuntimeError("Could not establish resumable upload session.")
+            validate_session(resp["location"])
+            request.resumable_uri = resp["location"]
+            persist_progress()
 
         while response is None:
 
             try:
 
-                progress, response = (
-                    request.next_chunk(
-                        num_retries=0
-                    )
+                check_authorization()
+                progress, response = request.next_chunk(
+                    num_retries=0
                 )
+
+                if response is None:
+                    persist_progress()
 
                 retries = 0
 
@@ -296,7 +374,23 @@ class YouTubeUploader:
 
             except HttpError as error:
 
+                persist_progress()
+
                 status = error.resp.status
+
+                # An expired or missing session must not
+                # automatically trigger a fresh upload.
+
+                if status in {404, 410}:
+
+                    if recovery_manager is not None:
+
+                        recovery_manager.require_reconciliation(
+                            queue_id,
+                            "Resumable upload session unavailable."
+                        )
+
+                    raise
 
                 if (
                     status not in self.RETRYABLE_ERRORS
@@ -305,9 +399,15 @@ class YouTubeUploader:
 
                     raise
 
+                if not getattr(request, "resumable_uri", None):
+                    raise
+                request._in_error_state = True
                 retries += 1
 
-                delay = min(60, 2 ** retries)
+                delay = min(
+                    60,
+                    2 ** retries
+                )
 
                 print(
                     f"[RETRY] HTTP {status}. "
@@ -316,7 +416,19 @@ class YouTubeUploader:
 
                 time.sleep(delay)
 
-        video_id = response["id"]
+            except BaseException:
+
+                persist_progress()
+
+                raise
+
+        video_id = response.get("id")
+
+        if not video_id:
+
+            raise RuntimeError(
+                "YouTube returned no video ID."
+            )
 
         elapsed = round(
             time.perf_counter() - start_time,
@@ -324,7 +436,6 @@ class YouTubeUploader:
         )
 
         result = {
-
             "youtube_video_id": video_id,
 
             "youtube_url": (
@@ -340,21 +451,28 @@ class YouTubeUploader:
             "upload_time": elapsed,
 
             "channel_id": self.channel["channel_id"]
-
         }
+
+        # Commit the successful upload before returning
+        # control to the publishing worker.
+
+        if recovery_manager is not None:
+
+            saved = recovery_manager.mark_completed(
+                queue_id,
+                video_id
+            )
+
+            if not saved:
+
+                raise RuntimeError(
+                    "Upload completion could not be persisted."
+                )
 
         print("\n[SUCCESS] Video uploaded")
 
-        print(
-            f"Video ID: {video_id}"
-        )
-
-        print(
-            f"URL: {result['youtube_url']}"
-        )
-
-        print(
-            f"Upload time: {elapsed}s"
-        )
+        print(f"Video ID: {video_id}")
+        print(f"URL: {result['youtube_url']}")
+        print(f"Upload time: {elapsed}s")
 
         return result

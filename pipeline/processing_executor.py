@@ -1,0 +1,435 @@
+import argparse
+import json
+import traceback
+
+from pathlib import Path
+
+import yaml
+
+from pipeline.metadata_verifier import (
+    MetadataVerifier,
+    VerificationError
+)
+
+from pipeline.source_config import SourceConfigManager
+from pipeline.source_registry import SourceRegistry
+from pipeline.processing_queue import ProcessingQueue
+
+
+def write_result(path, result):
+
+    path = Path(path)
+
+    path.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    temporary_path = path.with_suffix(".tmp")
+
+    temporary_path.write_text(
+
+        json.dumps(
+            result,
+            indent=4,
+            ensure_ascii=False
+        ),
+
+        encoding="utf-8"
+    )
+
+    temporary_path.replace(path)
+
+
+def execute_job(
+    config_path,
+    job_id,
+    worker_id,
+    claim_token,
+    workspace
+):
+
+    from main import ClipForgeAI
+
+    from pipeline.video_ingestion import (
+        VideoIngestion
+    )
+
+    workspace = Path(workspace).resolve()
+
+    workspace.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    with open(
+        config_path,
+        encoding="utf-8"
+    ) as file:
+
+        config = yaml.safe_load(file)
+
+    processing = config.get("processing", {})
+
+    source_settings = config.get(
+        "source_monitor", {}
+    )
+
+    if not processing.get("enabled", False):
+
+        raise VerificationError(
+            "Automatic processing is disabled."
+        )
+
+    if not processing.get("auto_process", False):
+
+        raise VerificationError(
+            "Automatic execution is disabled."
+        )
+
+    queue = ProcessingQueue(
+
+        processing.get(
+            "database_path",
+            "database/processing_queue.db"
+        )
+    )
+
+    def verify_ownership():
+
+        current = queue.get_job(job_id)
+
+        if (
+            current is None
+            or current["status"] != "running"
+            or current["worker_id"] != worker_id
+            or current["claim_token"] != claim_token
+        ):
+
+            raise VerificationError(
+                "Job ownership lost."
+            )
+
+        return current
+
+    job = verify_ownership()
+
+    def load_current_source():
+
+        manager = SourceConfigManager(
+
+            source_settings.get(
+                "sources_file",
+                "sources.yaml"
+            )
+        )
+
+        sources = manager.load()
+
+        source = next(
+            (
+                item for item in sources
+
+                if item.id == job["source_id"]
+            ),
+
+            None
+        )
+
+        if source is None:
+
+            raise VerificationError(
+                "Source configuration not found."
+            )
+
+        return source
+
+    source = load_current_source()
+
+    registry = SourceRegistry(
+
+        source_settings.get(
+            "database_path",
+            "database/source_registry.db"
+        )
+    )
+
+    registered_source = registry.get_source(
+        source.id
+    )
+
+    if (
+        registered_source is None
+        or registered_source["channel_id"]
+        != source.channel_id
+    ):
+
+        raise VerificationError(
+            "Registered channel identity mismatch."
+        )
+
+    registered_video = registry.get_video(
+        job["video_id"],
+        job["platform"]
+    )
+
+    if (
+        registered_video is None
+        or registered_video["source_id"] != source.id
+        or registered_video["status"] == "baseline"
+    ):
+
+        raise VerificationError(
+            "Video is not eligible for execution."
+        )
+
+    verifier = MetadataVerifier(
+
+        timeout_seconds=processing.get(
+            "metadata_timeout_seconds",
+            60
+        ),
+
+        discover_livestreams=source_settings.get(
+            "discover_livestreams",
+            False
+        )
+    )
+
+    print("[STAGE 0] Verifying video metadata")
+
+    metadata = verifier.verify(
+        job,
+        source
+    )
+
+    # Recheck permissions immediately before downloading.
+
+    source = load_current_source()
+
+    if (
+        not source.enabled
+        or not source.reuse_authorized
+        or source.channel_id != metadata.channel_id
+    ):
+
+        raise VerificationError(
+            "Source permissions changed."
+        )
+
+    verify_ownership()
+
+    ingestion_config = dict(
+        config.get("ingestion", {})
+    )
+
+    ingestion_config["download_directory"] = str(
+        workspace / "raw"
+    )
+
+    ingestion = VideoIngestion(
+        ingestion_config
+    )
+
+    print("[STAGE 1] Downloading video")
+
+    video_path, source_info = ingestion.download(
+        metadata.video_url
+    )
+
+    if source_info.get("id") != job["video_id"]:
+
+        raise VerificationError(
+            "Downloaded video identity mismatch."
+        )
+
+    verify_ownership()
+
+    source = load_current_source()
+
+    if (
+        not source.enabled
+        or not source.reuse_authorized
+    ):
+
+        raise VerificationError(
+            "Content authorization withdrawn."
+        )
+
+    app = ClipForgeAI(
+        config_path=config_path
+    )
+
+    # Keep the existing publishing queue disabled
+    # during isolated processing.
+    #
+    # Publishing handoff will be performed only
+    # after successful job completion.
+
+    app.config.setdefault(
+        "publishing", {}
+    )
+
+    app.config["publishing"]["enabled"] = False
+
+    app.config["publishing"]["auto_approve"] = False
+
+    app.config["publishing"]["auto_upload"] = False
+
+    # Each attempt has a separate workspace to
+    # prevent an abandoned attempt overwriting
+    # another attempt's files.
+
+    app.paths = {
+
+        "audio": str(workspace / "audio"),
+
+        "transcripts": str(
+            workspace / "transcripts"
+        ),
+
+        "highlights": str(
+            workspace / "highlights"
+        ),
+
+        "clips": str(workspace / "clips"),
+
+        "metadata": str(
+            workspace / "metadata"
+        )
+    }
+
+    print("[STAGE 2] Executing ClipForge pipeline")
+
+    report = app.run(
+
+        video_path=video_path,
+
+        detector_version=job["detector"],
+
+        max_clips=job["max_clips"],
+
+        category=job["category"],
+
+        source_credit=job.get(
+            "source_credit"
+        ) or source.name,
+
+        source_url=metadata.video_url,
+
+        force=False
+    )
+
+    verify_ownership()
+
+    return {
+
+        "success": True,
+
+        "job_id": job_id,
+
+        "metadata_verified": True,
+
+        "source_metadata": metadata.to_dict(),
+
+        "workspace": str(workspace),
+
+        "report": report
+    }
+
+
+def main():
+
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument(
+        "--config",
+        required=True
+    )
+
+    parser.add_argument(
+        "--job-id",
+        required=True,
+        type=int
+    )
+
+    parser.add_argument(
+        "--worker-id",
+        required=True
+    )
+
+    parser.add_argument(
+        "--claim-token",
+        required=True
+    )
+
+    parser.add_argument(
+        "--workspace",
+        required=True
+    )
+
+    parser.add_argument(
+        "--result",
+        required=True
+    )
+
+    args = parser.parse_args()
+
+    try:
+
+        result = execute_job(
+
+            config_path=args.config,
+
+            job_id=args.job_id,
+
+            worker_id=args.worker_id,
+
+            claim_token=args.claim_token,
+
+            workspace=args.workspace
+        )
+
+        write_result(
+            args.result,
+            result
+        )
+
+        return 0
+
+    except VerificationError as error:
+
+        write_result(
+
+            args.result,
+
+            {
+                "success": False,
+                "error": str(error),
+                "retryable": error.retryable
+            }
+        )
+
+        return 1
+
+    except Exception as error:
+
+        traceback.print_exc()
+
+        write_result(
+
+            args.result,
+
+            {
+                "success": False,
+                "error": str(error),
+                "retryable": True
+            }
+        )
+
+        return 1
+
+
+if __name__ == "__main__":
+
+    raise SystemExit(main())

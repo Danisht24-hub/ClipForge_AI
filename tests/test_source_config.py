@@ -7,7 +7,7 @@ def main():
     print("CLIPFORGE AI - SOURCE CONFIGURATION TEST")
     print("=" * 60)
 
-    manager = SourceConfigManager("sources.yaml")
+    manager = SourceConfigManager("sources.example.yaml")
 
     sources = manager.load()
 

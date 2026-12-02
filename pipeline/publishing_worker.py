@@ -14,7 +14,9 @@ from pipeline.publishing_queue import PublishingQueue
 from pipeline.publishing_storage import PublishingStorage
 from pipeline.youtube_uploader import YouTubeUploader
 from pipeline.network_manager import NetworkManager
-
+from pipeline.upload_recovery import UploadRecoveryManager
+from pipeline.publishing_authorization import PublishingAuthorization
+from pipeline.application_lock import ApplicationLock
 
 class PublishingWorker:
 
@@ -107,7 +109,34 @@ class PublishingWorker:
                 "max_delay", 300
             )
         )
+        self.recovery = UploadRecoveryManager(
 
+            database_path=self.queue.database_path,
+
+            max_attempts=self.publishing_config.get(
+                "max_upload_attempts", 5
+            ),
+
+            initial_delay=self.publishing_config.get(
+                "retry_delay_seconds", 60
+            ),
+
+            max_delay=self.publishing_config.get(
+                "max_retry_delay_seconds", 1800
+            )
+        )
+
+        self.authorization = PublishingAuthorization(
+            config
+        )
+
+        self.application_lock = ApplicationLock(
+
+            self.publishing_config.get(
+                "worker_lock",
+                "database/publishing_worker.lock"
+            )
+        )
         self.initialize_logging()
 
     # =====================================
@@ -161,18 +190,19 @@ class PublishingWorker:
         with self.queue.connect() as connection:
 
             rows = connection.execute("""
-                SELECT updated_at
+                SELECT COALESCE(r.completed_at, q.updated_at) AS updated_at
 
-                FROM publishing_queue
+                FROM publishing_queue AS q
+                LEFT JOIN upload_recovery AS r ON r.queue_id = q.id
 
-                WHERE status IN (
+                WHERE q.status IN (
                     'uploaded',
                     'published'
                 )
 
-                AND channel_id = ?
+                AND q.channel_id = ?
 
-                AND youtube_video_id IS NOT NULL
+                AND q.youtube_video_id IS NOT NULL
 
                 ORDER BY updated_at DESC
             """, (
@@ -231,22 +261,68 @@ class PublishingWorker:
 
     def get_next_clip(self):
 
-        clips = self.queue.get_clips(
-            status="approved"
+        # Prioritize interrupted uploads.
+
+        recovery_jobs = self.recovery.get_states(
+            state="retry_wait"
         )
 
-        clips = [
-            clip
-            for clip in clips
-            if clip["channel_id"] == self.channel_id
-            and not clip.get("youtube_video_id")
-        ]
+        for job in recovery_jobs:
 
-        if not clips:
+            queue_id = job["queue_id"]
 
-            return None
+            if not self.recovery.can_retry(queue_id):
 
-        return clips[0]
+                continue
+
+            clip = self.queue.get_clip(queue_id)
+
+            if clip is None:
+
+                continue
+
+            if clip["channel_id"] != self.channel_id:
+
+                continue
+
+            if clip["status"] not in {
+                "uploading",
+                "failed"
+            }:
+
+                continue
+
+            if clip.get("youtube_video_id"):
+
+                continue
+
+            return clip
+
+        # Otherwise select a new approved video.
+
+        for clip in self.queue.get_clips(
+            status="approved"
+        ):
+
+            if clip["channel_id"] != self.channel_id:
+
+                continue
+
+            if clip.get("youtube_video_id"):
+
+                continue
+
+            state = self.recovery.get_state(
+                clip["id"]
+            )
+
+            if state is not None:
+
+                continue
+
+            return clip
+
+        return None
 
     # =====================================
     # Check network
@@ -348,47 +424,57 @@ class PublishingWorker:
 
     def process_once(self, execute=False):
 
-        self.logger.info(
-            "Checking publishing queue"
-        )
-
         if not self.publishing_config.get(
             "enabled", False
         ):
 
-            self.logger.info(
-                "Publishing queue disabled"
+            return "disabled"
+
+        if not self.application_lock.acquire():
+
+            return "worker_busy"
+
+        try:
+
+            if execute and self.publishing_config.get("auto_upload") is True:
+                self.recovery.recover_interrupted(confirmed_worker_stopped=True)
+                self.recovery.recover_orphaned_uploads(confirmed_worker_stopped=True)
+            return self._process_once_locked(
+                execute=execute
             )
 
-            return "disabled"
+        finally:
+
+            self.application_lock.release()
+
+    def _process_once_locked(self, execute=False):
 
         clip = self.get_next_clip()
 
         if clip is None:
 
             self.logger.info(
-                "No approved videos available"
+                "No eligible publishing jobs."
             )
 
             return "idle"
 
-        self.logger.info(
-            "Selected queue ID %s: %s",
-            clip["id"],
-            clip["title"]
+        queue_id = clip["id"]
+
+        existing_state = self.recovery.get_state(
+            queue_id
         )
+
+        if existing_state and existing_state.get("stored_path"):
+            clip = dict(clip, video_path=existing_state["stored_path"])
 
         allowed, reason = self.can_upload()
 
-        self.logger.info(reason)
-
         if not allowed:
 
-            return "cooldown"
+            self.logger.info(reason)
 
-        # ---------------------------------
-        # Verify file and metadata
-        # ---------------------------------
+            return "cooldown"
 
         try:
 
@@ -396,55 +482,55 @@ class PublishingWorker:
 
             self.uploader.prepare_metadata(clip)
 
-        except (OSError, ValueError, RuntimeError) as error:
+        except (OSError, ValueError, RuntimeError):
 
-            self.logger.error(
-                "Clip verification failed: %s",
-                error
+            self.logger.exception(
+                "Clip verification failed."
             )
 
             return "invalid_clip"
 
-        # ---------------------------------
-        # Dry run
-        # ---------------------------------
-
         if not execute:
 
             self.logger.info(
-                "DRY RUN — No video uploaded"
+                "DRY RUN — No video uploaded."
             )
 
             return "dry_run"
-
-        # ---------------------------------
-        # Check upload permissions
-        # ---------------------------------
 
         if not self.publishing_config.get(
             "auto_upload", False
         ):
 
-            self.logger.warning(
-                "Automatic uploading disabled"
-            )
-
             return "disabled"
 
-        if not self.youtube_config.get(
+        expected_channel = self.youtube_config.get(
             "expected_channel_id"
-        ):
+        )
 
-            self.logger.error(
-                "Configure expected_channel_id "
-                "before automatic uploading."
-            )
+        if not expected_channel:
 
             return "config_error"
 
-        # ---------------------------------
-        # Connect before claiming the job
-        # ---------------------------------
+        try:
+
+            authorized, reason = (
+                self.authorization.verify(clip)
+            )
+
+        except Exception:
+
+            self.logger.exception(
+                "Authorization verification failed."
+            )
+
+            return "authorization_error"
+
+        if not authorized:
+
+            self.logger.warning(reason)
+
+            return "authorization_blocked"
 
         connection_status = self.connect_youtube()
 
@@ -452,22 +538,19 @@ class PublishingWorker:
 
             return connection_status
 
-        # ---------------------------------
-        # Archive the video
-        # ---------------------------------
-
         try:
 
             stored_path = self.storage.store_video(
+
                 clip["video_path"],
+
                 expected_hash=clip["video_hash"]
             )
 
-        except (OSError, RuntimeError) as error:
+        except (OSError, RuntimeError):
 
-            self.logger.error(
-                "Publishing storage error: %s",
-                error
+            self.logger.exception(
+                "Publishing storage error."
             )
 
             return "storage_error"
@@ -478,92 +561,129 @@ class PublishingWorker:
             stored_path
         )
 
-        # ---------------------------------
-        # Reserve database record
-        # ---------------------------------
+        # Recheck authorization immediately
+        # before starting the upload.
 
-        if not self.queue.mark_uploading(
-            clip["id"]
-        ):
-
-            self.logger.warning(
-                "Unable to reserve queue ID %s",
-                clip["id"]
-            )
-
-            return "reservation_failed"
-
-        self.logger.info(
-            "Uploading queue ID %s",
-            clip["id"]
+        authorized, reason = self.authorization.verify(
+            clip
         )
 
-        # ---------------------------------
-        # Upload
-        # ---------------------------------
+        if not authorized:
+
+            self.logger.warning(reason)
+
+            return "authorization_blocked"
+
+        try:
+
+            recovery_state = self.recovery.begin_attempt(
+
+                queue_id=queue_id,
+
+                stored_path=stored_path,
+
+                video_hash=clip["video_hash"],
+
+                total_bytes=stored_path.stat().st_size,
+
+                destination_channel_id=expected_channel
+            )
+
+        except Exception:
+
+            self.logger.exception(
+                "Unable to initialize persistent upload attempt."
+            )
+
+            return "recovery_error"
+
+        def recheck_authorization():
+            allowed, reason = self.authorization.verify(clip)
+            if not allowed:
+                raise RuntimeError("Source authorization revoked or unavailable.")
 
         try:
 
             result = self.uploader.upload(
-                upload_clip
+
+                upload_clip,
+
+                recovery_manager=self.recovery,
+
+                recovery_state=recovery_state,
+                authorization_check=recheck_authorization
             )
 
-        except Exception as error:
+        except (Exception, KeyboardInterrupt) as error:
 
-            self.queue.mark_failed(
-                clip["id"],
-                str(error)
+            current = self.recovery.get_state(
+                queue_id
             )
 
-            self.logger.exception(
-                "Upload failed for queue ID %s",
-                clip["id"]
+            if isinstance(error, KeyboardInterrupt) and current["state"] in {"completed", "reconciliation_required"}:
+                raise
+
+            if current["state"] == "completed":
+
+                return "uploaded"
+
+            if current["state"] == "reconciliation_required":
+
+                return "reconciliation_required"
+
+            retryable = isinstance(
+                error,
+                self.NETWORK_ERRORS
+            )
+
+            if isinstance(error, HttpError):
+
+                retryable = (
+                    error.resp.status
+                    in self.RETRYABLE_HTTP_ERRORS
+                )
+
+            if isinstance(error, KeyboardInterrupt):
+
+                retryable = True
+
+            state = self.recovery.record_failure(
+
+                queue_id,
+
+                error="Upload interrupted or unsuccessful.",
+
+                retryable=retryable
             )
 
             self.logger.warning(
-                "Upload outcome may require verification. "
-                "Automatic retry disabled to avoid duplicates."
+                "Upload recovery state: %s",
+                state
             )
 
-            return "upload_failed"
+            if state == "failed":
 
-        # ---------------------------------
-        # Save successful upload
-        # ---------------------------------
+                self.queue.mark_failed(
+
+                    queue_id,
+
+                    "Maximum upload attempts exhausted."
+                )
+
+            if isinstance(error, KeyboardInterrupt):
+
+                raise
+
+            return state
 
         self.logger.info(
-            "YouTube returned video ID: %s",
-            result["youtube_video_id"]
-        )
 
-        saved = self.queue.mark_uploaded(
-            clip["id"],
-            result["youtube_video_id"],
-            result["youtube_url"]
-        )
-
-        if not saved:
-
-            self.logger.critical(
-                "Upload succeeded but database update failed. "
-                "Video ID: %s",
-                result["youtube_video_id"]
-            )
-
-            raise RuntimeError(
-                "Manual upload reconciliation required."
-            )
-
-        self.logger.info(
             "Upload completed: %s",
+
             result["youtube_url"]
         )
 
         return "uploaded"
-
-    # =====================================
-    # Continuous worker
-    # =====================================
 
     def run_continuously(self, execute=False):
 

@@ -3,7 +3,7 @@
 ### AI-Powered Video Clipping and Automated Publishing Framework
 
 ![Version](https://img.shields.io/badge/version-0.3.0-blue)
-![Python](https://img.shields.io/badge/Python-3.13-blue?logo=python)
+![Python](https://img.shields.io/badge/Python-3.11-blue?logo=python)
 ![FFmpeg](https://img.shields.io/badge/FFmpeg-Video%20Processing-green?logo=ffmpeg)
 ![CUDA](https://img.shields.io/badge/NVIDIA-CUDA-76B900?logo=nvidia)
 ![SQLite](https://img.shields.io/badge/Database-SQLite-blue?logo=sqlite)
@@ -100,6 +100,14 @@ required primarily for remote video ingestion and publishing.
 - Persistent application logging
 
 ---
+
+## Autonomous infrastructure (development checkpoint)
+
+Phases 18–22 add metadata-only source monitoring, a persistent processing queue, isolated workers, a central orchestrator and persistent private-upload recovery. Automatic processing and uploading are disabled in the example configuration. Only reuse content you have permission to use; manual approval is required for the automated publishing handoff.
+
+Inspect state with `python source_monitor.py --stats`, `python processing_queue.py stats`, `python publishing_service.py --stats`, `python upload_recovery.py list`, and `python orchestrator.py --status`. Use `python orchestrator.py --run-once` for periodic tasks. The recovery CLI requires operator confirmation for reconciliation; do not retry uncertain uploads as fresh uploads. Keep the database and session URIs private.
+
+Live session restoration, Windows orphan process cleanup and end-to-end autonomous operation remain experimental. CPU transcription was previously exercised; GPU inference requires a separate diagnostic. This is not a production readiness claim.
 
 ## System Architecture
 
@@ -209,7 +217,7 @@ databases, generated videos, and logs are excluded from version control.
 
 ### Prerequisites
 
-- Python 3.13 recommended
+- Python 3.11 (development environment tested)
 - Git
 - FFmpeg
 - Deno for supported YouTube extraction workflows
@@ -607,7 +615,7 @@ See [LICENSE](LICENSE) for details.
 
 ## Author
 
-Developed by Abhishek Kumar.
+Developed by Danish Thakur.
 
 ClipForge AI is an independent engineering project exploring
 artificial intelligence, GPU-accelerated multimedia processing,

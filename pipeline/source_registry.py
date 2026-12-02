@@ -418,7 +418,8 @@ class SourceRegistry:
         self,
         source_id=None,
         status=None,
-        limit=100
+        limit=100,
+        before_id=None
     ):
 
         if type(limit) is not int or limit < 1:
@@ -451,8 +452,12 @@ class SourceRegistry:
             query += " AND status = ?"
             parameters.append(status)
 
+        if before_id is not None:
+            query += " AND id < ?"
+            parameters.append(before_id)
+
         query += """
-            ORDER BY discovered_at DESC, id DESC
+            ORDER BY id DESC
             LIMIT ?
         """
 
@@ -507,7 +512,212 @@ class SourceRegistry:
             )
 
             return cursor.rowcount == 1
+    def register_batch(
+        self,
+        source_id,
+        videos,
+        initialize=False
+    ):
 
+        now = self._now()
+
+        inserted_videos = []
+        known_videos = []
+
+        with self._connect() as connection:
+
+            connection.execute("BEGIN IMMEDIATE")
+
+            source = connection.execute(
+                """
+                SELECT platform
+                FROM monitored_sources
+                WHERE source_id = ?
+                """,
+                (source_id,)
+            ).fetchone()
+
+            if source is None:
+
+                raise ValueError(
+                    f"Unknown source: {source_id}"
+                )
+
+            for video in videos:
+
+                status = video.get(
+                    "status",
+                    "discovered"
+                )
+
+                if status not in self.VALID_STATUSES:
+
+                    raise ValueError(
+                        f"Invalid status: {status}"
+                    )
+
+                platform = video.get(
+                    "platform",
+                    "youtube"
+                )
+
+                if platform != source["platform"]:
+
+                    raise ValueError(
+                        "Video platform does not match source."
+                    )
+
+                if not video.get("video_id") or not video.get("video_url"):
+
+                    raise ValueError(
+                        "Video ID and URL are required."
+                    )
+
+                cursor = connection.execute(
+                    """
+                    INSERT INTO discovered_videos (
+                        source_id,
+                        platform,
+                        video_id,
+                        title,
+                        video_url,
+                        duration_seconds,
+                        published_at,
+                        discovered_at,
+                        updated_at,
+                        status,
+                        error_message
+                    )
+
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+
+                    ON CONFLICT(platform, video_id)
+                    DO NOTHING
+                    """,
+                    (
+                        source_id,
+                        platform,
+                        video["video_id"],
+                        video.get("title"),
+                        video["video_url"],
+                        video.get("duration_seconds"),
+                        video.get("published_at"),
+                        now,
+                        now,
+                        status,
+                        video.get("error_message")
+                    )
+                )
+
+                if cursor.rowcount == 1:
+
+                    inserted_videos.append(
+                        video["video_id"]
+                    )
+
+                else:
+
+                    known_videos.append(
+                        video["video_id"]
+                    )
+
+            connection.execute(
+                """
+                UPDATE monitored_sources
+
+                SET initialized = CASE
+                        WHEN ? = 1 THEN 1
+                        ELSE initialized
+                    END,
+
+                    last_checked_at = ?,
+
+                    updated_at = ?
+
+                WHERE source_id = ?
+                """,
+                (
+                    int(initialize),
+                    now,
+                    now,
+                    source_id
+                )
+            )
+
+        return {
+            "inserted": inserted_videos,
+            "known": known_videos
+        }
+    def reconsider_video(
+        self,
+        source_id,
+        video_id,
+        platform="youtube",
+        title=None,
+        duration_seconds=None,
+        published_at=None,
+        status="discovered",
+        error_message=None
+    ):
+
+        if status not in {"discovered", "skipped"}:
+            raise ValueError(
+                "Invalid reconsideration status."
+            )
+
+        temporary_reasons = (
+            "Livestream currently active.",
+            "Video is not ready.",
+            "Video duration requires verification."
+        )
+
+        with self._connect() as connection:
+
+            cursor = connection.execute(
+                """
+                UPDATE discovered_videos
+
+                SET title = COALESCE(?, title),
+
+                    duration_seconds = COALESCE(
+                        ?, duration_seconds
+                    ),
+
+                    published_at = COALESCE(
+                        ?, published_at
+                    ),
+
+                    status = ?,
+
+                    error_message = ?,
+
+                    updated_at = ?
+
+                WHERE source_id = ?
+
+                  AND platform = ?
+
+                  AND video_id = ?
+
+                  AND status = 'skipped'
+
+                  AND error_message IN (?, ?, ?)
+                """,
+                (
+                    title,
+                    duration_seconds,
+                    published_at,
+                    status,
+                    error_message,
+                    self._now(),
+                    source_id,
+                    platform,
+                    video_id,
+                    *temporary_reasons
+                )
+            )
+
+            return cursor.rowcount == 1
     # ==========================================
     # STATISTICS
     # ==========================================
