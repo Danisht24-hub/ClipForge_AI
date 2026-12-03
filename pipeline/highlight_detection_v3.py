@@ -19,6 +19,7 @@ class HighlightDetectorV3(HighlightDetectorV2):
             raise ValueError('Invalid V3 fusion weights')
         self.visual_times=np.array([]); self.visual_values=np.array([])
         self.word_df=Counter(); self.document_count=0
+        self.creator_objective=config.get("creator_objective", "balanced")
 
     @staticmethod
     def terms(text):
@@ -35,7 +36,23 @@ class HighlightDetectorV3(HighlightDetectorV2):
             settings=dict(self.visual_config)
             settings['sample_interval']=max(.5,float(settings.get('sample_interval',1)),float(transcript['duration'])/1000)
             try:
-                result=VisualAnalyzer(settings).analyse(video_path)
+                cache=settings.pop('_creator_cache',None)
+                if cache:
+                    from pathlib import Path
+                    from pipeline.creator_edit import fingerprint
+                    from pipeline.creator_jobs import read_json,write_json
+                    path=Path(cache); key={'sha256':fingerprint(video_path),'settings':settings,'algorithm':2}
+                    result=None
+                    try:
+                        saved=read_json(path)
+                        if saved['key']==key and saved['result']['samples']:
+                            result=saved['result']; print('[CACHE] Using existing visual analysis')
+                    except (OSError,ValueError,KeyError,TypeError): pass
+                    if result is None:
+                        result=VisualAnalyzer(settings).analyse(video_path)
+                        path.parent.mkdir(parents=True,exist_ok=True)
+                        write_json(path,{'key':key,'result':result})
+                else: result=VisualAnalyzer(settings).analyse(video_path)
                 samples=result['samples']
                 self.visual_times=np.array([s['timestamp'] for s in samples])
                 self.visual_values=np.array([.65*s['normalized_motion']+.2*s['scene_change']+.15*s['motion_spike'] for s in samples])
@@ -60,5 +77,10 @@ class HighlightDetectorV3(HighlightDetectorV2):
             score+=self.visual_weight*(visual-clip['score']); features['visual_activity']=round(visual,4)
         if lex is not None:
             score+=self.lexical_weight*(lex-clip['score']); features['lexical_distinctiveness']=round(lex,4)
+        keywords={"funny": ("laugh","funny","crazy","what","bro"), "motivational": ("change","believe","life","goal","success"), "emotional": ("feel","love","sad","heart","hope"), "informative": ("because","example","explain","reason","learn"), "exciting": ("wow","go","win","insane","unbelievable")}.get(self.creator_objective,())
+        if keywords:
+            words=set(re.findall(r"\b\w+\b",clip['transcript'].lower()))
+            bias=min(.10,.025*len(words.intersection(keywords)))
+            score+=bias; features['creator_objective_bias']=round(bias,4)
         clip['score']=round(float(np.clip(score,0,1)),4)
         return clip

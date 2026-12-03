@@ -1,0 +1,22 @@
+# Optional Linux deployment template. Do not install or enable until doctor,
+# regression suite, CPU render and private upload have been verified on this VM.
+[Unit]
+Description=ClipForge autonomous processing (single destination worker)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=clipforge
+WorkingDirectory=/opt/clipforge
+ExecStart=/opt/clipforge/.venv/bin/python -u /opt/clipforge/clipforge.py --config /opt/clipforge/config.yaml run --execute
+Restart=on-failure
+RestartSec=60
+KillMode=control-group
+TimeoutStopSec=60
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

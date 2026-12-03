@@ -12,7 +12,7 @@ SUITES = [
     'test_processing_queue.py', 'test_phase19.py', 'test_phase20.py',
     'test_phase21.py', 'test_phase22.py', 'test_stabilization.py',
     'test_stabilization_integration.py', 'test_process_containment.py',
-    'test_phase23_30.py',
+    'test_phase23_30.py', 'test_creator_studio.py', 'test_creator_polish.py', 'test_creator_pro.py', 'test_automation_preview.py', 'test_public_mode.py', 'test_lifecycle.py', 'test_backfill.py',
 ]
 
 def main():

@@ -152,6 +152,10 @@ class VideoEditor:
     # Render individual highlight
     # --------------------------------------
 
+    @staticmethod
+    def estimate_reframe(video_path, start, duration, width, height):
+        return estimate_reframe(video_path, start, duration, width, height)
+
     def render_clip(
         self,
         video_path,
@@ -193,7 +197,7 @@ class VideoEditor:
             width = self.video_config.get("width", 1080)
             height = self.video_config.get("height", 1920)
             try:
-                plan = estimate_reframe(video_path, start, duration, width, height)
+                plan = self.estimate_reframe(video_path, start, duration, width, height)
             except Exception as error:
                 print("[SMART CROP] Detection unavailable:", type(error).__name__)
                 plan = None

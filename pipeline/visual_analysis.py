@@ -150,19 +150,20 @@ class VisualAnalyzer:
 
         try:
 
-            for timestamp in np.arange(
-                0,
-                duration,
-                self.sample_interval
-            ):
-
-                capture.set(
-                    cv2.CAP_PROP_POS_MSEC,
-                    float(timestamp * 1000)
-                )
-
-                success, frame = capture.read()
-
+            # Decode forward once, avoiding repeated expensive keyframe seeks.
+            # Sampling is on the nominal frame clock, as in the previous implementation.
+            frame_index = -1
+            for timestamp in np.arange(0, duration, self.sample_interval):
+                target = min(int(frame_count)-1, max(0, round(float(timestamp)*fps)))
+                if target <= frame_index:
+                    continue
+                while frame_index < target:
+                    if not capture.grab():
+                        break
+                    frame_index += 1
+                if frame_index != target:
+                    break
+                success, frame = capture.retrieve()
                 if not success:
                     continue
 

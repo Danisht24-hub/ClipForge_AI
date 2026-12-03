@@ -305,10 +305,19 @@ class ProcessingWorker:
                 started_at = time.monotonic()
 
                 last_heartbeat = started_at
+                last_storage_check = started_at
 
                 while process.poll() is None:
 
                     now = time.monotonic()
+
+                    if now-last_storage_check>=15:
+                        from pipeline.lifecycle import admission
+                        allowed,reason=admission(self.config)
+                        last_storage_check=now
+                        if not allowed:
+                            self.terminate_process(process)
+                            return self.record_failure(job,"Storage protection: "+reason,retryable=True)
 
                     if self.stop_requested:
 
@@ -511,6 +520,12 @@ class ProcessingWorker:
 
         if self.stop_requested:
 
+            return None
+
+        from pipeline.lifecycle import admission
+        allowed, reason = admission(self.config)
+        if not allowed:
+            logger.warning("Automatic processing paused: %s",reason)
             return None
 
         # Metadata is verified inside the isolated

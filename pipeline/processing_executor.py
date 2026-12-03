@@ -219,6 +219,10 @@ def execute_job(
 
     verify_ownership()
 
+    from pipeline.lifecycle import admission
+    allowed, reason = admission(config)
+    if not allowed: raise RuntimeError("Storage protection: "+reason)
+
     ingestion_config = dict(
         config.get("ingestion", {})
     )
@@ -299,13 +303,31 @@ def execute_job(
         )
     }
 
+    selected_detector = job["detector"]
+    source_template = config.get("creator_source_templates", {}).get(source.id)
+    if source_template:
+        from pipeline.creator_settings import normalize, apply_settings
+        settings = normalize(dict(source_template, category=job["category"], max_clips=job["max_clips"]))
+        apply_settings(app.config, settings)
+        selected_detector = "v3"
+
+    # Enforce the policy after any category or source-specific template.
+    from pipeline.automation_policy import enforce
+    if not app.config.get("creator_job"):
+        preset=config.get("creator_templates",{}).get(job["category"])
+        if preset:
+            from pipeline.creator_settings import normalize, apply_settings
+            apply_settings(app.config, normalize(dict(preset,category=job["category"],max_clips=job["max_clips"])))
+            selected_detector="v3"
+    enforce(app.config, source.id)
+    app.version="0.9.0-alpha"
     print("[STAGE 2] Executing ClipForge pipeline")
 
     report = app.run(
 
         video_path=video_path,
 
-        detector_version=job["detector"],
+        detector_version=selected_detector,
 
         max_clips=job["max_clips"],
 

@@ -1,6 +1,6 @@
 project:
   name: ClipForge AI
-  version: "0.5.0-alpha"
+  version: "1.0.0-alpha"
 
 transcription:
   model: small
@@ -188,7 +188,7 @@ visual_analysis:
     motion_spikes: 0.30
 pipeline:
   name: ClipForge AI
-  version: "0.5.0-alpha"
+  version: "1.0.0-alpha"
 
   highlight_detector: v1
 
@@ -493,3 +493,14 @@ highlights_v3:
 analytics:
   enabled: false
   poll_interval_seconds: 3600
+
+# v1.0 lifecycle: activate explicitly from Automation Setup.
+lifecycle:
+  protect: false
+  cleanup: false
+  schedule: false
+  min_free_gb: 20
+  max_media_gb: 30
+  publish_times: ["10:00", "14:00", "18:00"]
+  backlog_days: 7
+  schedule_channel: null

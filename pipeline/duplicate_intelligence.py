@@ -90,14 +90,21 @@ class DuplicateIndex:
         with self.queue.connect() as c:
             c.execute('CREATE TABLE IF NOT EXISTS clip_fingerprints (queue_id INTEGER PRIMARY KEY, fingerprint TEXT NOT NULL, matches TEXT NOT NULL, reviewed INTEGER NOT NULL DEFAULT 0)')
 
-    def inspect(self, clip, metadata=None):
+    def has_fingerprint(self, clip):
+        with self.queue.connect() as c:
+            row=c.execute("SELECT fingerprint FROM clip_fingerprints WHERE queue_id=?",(clip["id"],)).fetchone()
+        return bool(row and json.loads(row["fingerprint"]).get("hash")==clip["video_hash"])
+
+    def inspect(self, clip, metadata=None, historical=False):
         """Persist assessment; existing review is preserved only for unchanged content."""
         with self.lock:
             with self.queue.connect() as c:
                 row=c.execute('SELECT * FROM clip_fingerprints WHERE queue_id=?',(clip['id'],)).fetchone()
                 if row and metadata is None:
                     fp=json.loads(row['fingerprint'])
-                    if PublishingQueue.calculate_hash(clip['video_path'])!=fp['hash']:
+                    if historical and clip.get('status') in {'uploaded','published'} and clip.get('youtube_video_id') and not Path(clip['video_path']).exists():
+                        pass  # durable historical evidence; current upload must still have media
+                    elif PublishingQueue.calculate_hash(clip['video_path'])!=fp['hash']:
                         raise ValueError('Clip changed since fingerprinting')
                 else:
                     fp=fingerprint(dict(clip, **{k:v for k,v in (metadata or {}).items() if k in ('start','end','transcript')}))

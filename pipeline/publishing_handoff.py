@@ -458,6 +458,19 @@ class PublishingHandoff:
                     continue
 
                 metadata = self.load_metadata(job)
+                if self.config.get("automation_policy",{}).get("enabled") is True:
+                    from pipeline.automation_policy import limits,verify_media,valid_highlight
+                    lo,hi=limits(self.config,job.get("source_id"))
+                    checked=[]
+                    rendered={str(Path(x["video"]).resolve()):x for x in ((job.get("result") or {}).get("report") or {}).get("clips",[])}
+                    for item in metadata:
+                        try:
+                            if not valid_highlight(rendered[str(Path(item["video_path"]).resolve())],lo,hi): raise ValueError("Clip content duration violates policy")
+                            verify_media(item["video_path"],minimum=lo,maximum=hi+10,vertical=True)
+                            checked.append(item)
+                        except Exception:
+                            logger.warning("Clip rejected by automation quality gate for job %s",job["id"])
+                    metadata=checked
 
                 if not metadata:
 
@@ -479,7 +492,7 @@ class PublishingHandoff:
                         "default"
                     ),
 
-                    auto_approve=False
+                    auto_approve=self.config.get("automation_policy",{}).get("mode") in {"automatic_private", "automatic_public"}
                 )
 
                 if self.config.get("duplicates", {}).get("enabled", False) is True:

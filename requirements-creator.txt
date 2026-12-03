@@ -1,0 +1,2 @@
+python-multipart==0.0.29
+Pillow==12.3.0

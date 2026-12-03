@@ -30,6 +30,8 @@ def attach_process(process):
     kernel.SetInformationJobObject.restype = w.BOOL
     kernel.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
     kernel.AssignProcessToJobObject.restype = w.BOOL
+    kernel.TerminateJobObject.argtypes = [w.HANDLE, w.UINT]
+    kernel.TerminateJobObject.restype = w.BOOL
     kernel.CloseHandle.argtypes = [w.HANDLE]
     kernel.CloseHandle.restype = w.BOOL
     handle = kernel.CreateJobObjectW(None, None)
@@ -59,6 +61,10 @@ def close_process_job(process):
     if job is None:
         return False
     kernel, handle = job
+    # Explicit termination avoids relying solely on last-handle closure.
+    if not kernel.TerminateJobObject(handle, 1):
+        import ctypes
+        raise ctypes.WinError(ctypes.get_last_error())
     if not kernel.CloseHandle(handle):
         import ctypes
         raise ctypes.WinError(ctypes.get_last_error())

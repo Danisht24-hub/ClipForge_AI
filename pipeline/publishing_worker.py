@@ -68,8 +68,14 @@ class PublishingWorker:
             )
         )
 
+        from pipeline.automation_policy import publishing_privacy
+        self.upload_privacy = publishing_privacy(config)
+        from pipeline.lifecycle import schedule_enabled
+        self.schedule = schedule_enabled(config)
+        if self.schedule: self.upload_privacy = "private"
+        self.last_cleanup = 0
         self.uploader = YouTubeUploader(
-            self.youtube_config
+            dict(self.youtube_config, _authorized_upload_privacy=self.upload_privacy, _authorized_schedule=self.schedule)
         )
 
         self.network = NetworkManager(
@@ -271,6 +277,10 @@ class PublishingWorker:
 
             queue_id = job["queue_id"]
 
+            if job.get("privacy_status", "private") != self.upload_privacy or bool(job.get("publish_at")) != self.schedule:
+                self.logger.warning("Queue ID %s has a pending upload in a different visibility mode; reconcile it before resuming.", queue_id)
+                continue
+
             if not self.recovery.can_retry(queue_id):
 
                 continue
@@ -311,6 +321,12 @@ class PublishingWorker:
             if clip.get("youtube_video_id"):
 
                 continue
+
+            if self.config.get("automation_policy",{}).get("enabled") is True:
+                from pipeline.automation_policy import limits
+                lo,_=limits(self.config)
+                if float(clip.get("duration") or 0)<lo:
+                    continue  # keep the old item visible for review, but do not upload it
 
             state = self.recovery.get_state(
                 clip["id"]
@@ -449,6 +465,8 @@ class PublishingWorker:
 
     def _process_once_locked(self, execute=False):
 
+        if execute and self.publishing_config.get("auto_upload") is True:
+            self.cleanup_media()
         clip = self.get_next_clip()
 
         if clip is None:
@@ -465,6 +483,19 @@ class PublishingWorker:
             queue_id
         )
 
+        if self.schedule:
+            from pipeline.lifecycle import choose_slot, utc
+            if existing_state:
+                slot=existing_state.get("publish_at")
+                if not slot or utc(slot)<=datetime.now(timezone.utc)+timedelta(minutes=5):
+                    if execute and self.publishing_config.get("auto_upload") is True:
+                        self.recovery.require_reconciliation(queue_id,"Scheduled slot expired; verify YouTube before further upload.")
+                    return "reconciliation_required"
+            else:
+                slot=choose_slot(self.config,self.recovery,self.youtube_config.get("expected_channel_id"))
+                if not slot: return "schedule_full"
+            clip=dict(clip,_publish_at=slot)
+
         if existing_state and existing_state.get("stored_path"):
             clip = dict(clip, video_path=existing_state["stored_path"])
 
@@ -479,6 +510,11 @@ class PublishingWorker:
         try:
 
             self.uploader.verify_file(clip)
+            if self.config.get("automation_policy",{}).get("enabled") is True:
+                from pipeline.automation_policy import verify_media
+                from pipeline.automation_policy import limits
+                lo,hi=limits(self.config)
+                verify_media(clip["video_path"],minimum=lo,maximum=hi+10,vertical=True)
 
             self.uploader.prepare_metadata(clip)
 
@@ -518,7 +554,7 @@ class PublishingWorker:
                         elif not Path(previous["video_path"]).is_file():
                             stored = self.storage.storage_directory / (previous["video_hash"] + Path(previous["video_path"]).suffix.lower())
                             previous = dict(previous, video_path=str(stored))
-                        index.inspect(previous)
+                        index.inspect(previous,historical=True)
                 assessment = index.inspect(clip)
                 if assessment["matches"] and not assessment["reviewed"]:
                     self.logger.warning("Duplicate review required for queue ID %s", queue_id)
@@ -561,7 +597,26 @@ class PublishingWorker:
 
             return connection_status
 
+        if self.schedule:
+            from pipeline.lifecycle import confirm_schedules
+            try:
+                if not confirm_schedules(self.uploader.youtube,self.recovery,expected_channel):
+                    self.logger.warning("An earlier scheduled upload is unconfirmed; check YouTube Studio.")
+                    return "visibility_mismatch"
+            except Exception:
+                self.logger.exception("Cannot verify earlier schedule")
+                return "api_error"
+
         try:
+
+            from pipeline.lifecycle import settings
+            if settings(self.config)['protect']:
+                import shutil
+                source_path=Path(clip["video_path"])
+                destination=self.storage.storage_directory/(clip["video_hash"]+source_path.suffix.lower())
+                if not destination.exists() and shutil.disk_usage(self.storage.storage_directory).free < source_path.stat().st_size+64*1024**2:
+                    self.logger.warning("Not enough free space to safely archive the next upload")
+                    return "storage_error"
 
             stored_path = self.storage.store_video(
 
@@ -609,7 +664,9 @@ class PublishingWorker:
 
                 total_bytes=stored_path.stat().st_size,
 
-                destination_channel_id=expected_channel
+                destination_channel_id=expected_channel,
+                privacy_status=self.upload_privacy,
+                publish_at=clip.get("_publish_at")
             )
 
         except Exception:
@@ -624,6 +681,11 @@ class PublishingWorker:
             allowed, reason = self.authorization.verify(clip)
             if not allowed:
                 raise RuntimeError("Source authorization revoked or unavailable.")
+            if clip.get("_publish_at"):
+                from pipeline.lifecycle import utc
+                if utc(clip["_publish_at"]) <= datetime.now(timezone.utc)+timedelta(minutes=1):
+                    self.recovery.require_reconciliation(queue_id,"Scheduled slot too close or expired; verify YouTube.")
+                    raise RuntimeError("Scheduled slot expired.")
 
         try:
 
@@ -706,7 +768,35 @@ class PublishingWorker:
             result["youtube_url"]
         )
 
+        if result.get("privacy_status") != self.upload_privacy:
+            self.logger.warning("YouTube returned visibility %s instead of %s; upload saved, worker paused. Verify YouTube Studio.", result.get("privacy_status"), self.upload_privacy)
+            return "visibility_mismatch"
+
+        if self.schedule:
+            from pipeline.lifecycle import utc
+            try: valid_schedule=utc(result.get("publish_at") or "")==utc(clip["_publish_at"])
+            except (ValueError,TypeError): valid_schedule=False
+            if not valid_schedule:
+                self.logger.warning("YouTube did not confirm requested schedule; check YouTube Studio. No duplicate upload.")
+                return "visibility_mismatch"
+            with self.recovery.connect() as c:
+                c.execute("UPDATE upload_recovery SET schedule_confirmed=1 WHERE queue_id=? AND state='completed'",(queue_id,))
+        self.last_cleanup=0
         return "uploaded"
+
+    def cleanup_media(self):
+        from pipeline.lifecycle import Cleanup, settings
+        if not settings(self.config)["cleanup"] or time.monotonic()-self.last_cleanup<1800 and self.last_cleanup: return
+        self.last_cleanup=time.monotonic()
+        try:
+            cleaner=Cleanup(self.config,self.queue,self.recovery)
+            cleaner.prune_completed_workspaces()
+            if not cleaner.candidates(): return
+            if self.connect_youtube() != "connected": return
+            count=cleaner.run(self.uploader.youtube)
+            self.logger.info("Verified storage cleanup: %s media files removed",count)
+        except Exception:
+            self.logger.exception("Storage cleanup failed safely; retained unresolved files")
 
     def run_continuously(self, execute=False):
 
@@ -753,7 +843,8 @@ class PublishingWorker:
                 if result in {
                     "auth_error",
                     "api_error",
-                    "config_error"
+                    "config_error",
+                    "visibility_mismatch"
                 }:
 
                     self.logger.error(

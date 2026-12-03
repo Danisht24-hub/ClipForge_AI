@@ -137,6 +137,14 @@ class UploadRecoveryManager:
                 """
             )
 
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(upload_recovery)")}
+            if "privacy_status" not in columns:
+                connection.execute("ALTER TABLE upload_recovery ADD COLUMN privacy_status TEXT NOT NULL DEFAULT 'private'")
+            if "publish_at" not in columns:
+                connection.execute("ALTER TABLE upload_recovery ADD COLUMN publish_at TEXT")
+            if "schedule_confirmed" not in columns:
+                connection.execute("ALTER TABLE upload_recovery ADD COLUMN schedule_confirmed INTEGER NOT NULL DEFAULT 0")
+
             connection.execute(
                 """
                 CREATE INDEX IF NOT EXISTS
@@ -219,8 +227,17 @@ class UploadRecoveryManager:
         stored_path,
         video_hash,
         total_bytes,
-        destination_channel_id
+        destination_channel_id,
+        privacy_status="private",
+        publish_at=None
     ):
+
+        if publish_at is not None:
+            from pipeline.lifecycle import utc
+            publish_at=utc(publish_at).isoformat()
+            if privacy_status != "private": raise ValueError("Scheduled upload must be private.")
+        if privacy_status not in {"private", "public"}:
+            raise ValueError("Invalid upload privacy.")
 
         if (
             type(total_bytes) is not int
@@ -260,7 +277,16 @@ class UploadRecoveryManager:
                 (queue_id,)
             ).fetchone()
 
+            if publish_at is not None and connection.execute(
+                "SELECT 1 FROM upload_recovery WHERE destination_channel_id=? AND publish_at=? AND queue_id<>?",
+                (destination_channel_id,publish_at,queue_id)
+            ).fetchone():
+                raise RuntimeError("Scheduled slot already reserved.")
+
             if row is not None:
+
+                if row["privacy_status"] != privacy_status or row["publish_at"] != publish_at:
+                    raise RuntimeError("Upload privacy changed; reconcile the existing attempt first.")
 
                 if row["state"] in {
                     "uploading",
@@ -337,6 +363,8 @@ class UploadRecoveryManager:
                         video_hash,
                         total_bytes,
                         destination_channel_id,
+                        privacy_status,
+                        publish_at,
                         created_at,
                         updated_at
 
@@ -344,7 +372,7 @@ class UploadRecoveryManager:
 
                     VALUES (
                         ?, 'uploading', 1,
-                        ?, ?, ?, ?, ?, ?
+                        ?, ?, ?, ?, ?, ?, ?, ?
                     )
                     """,
                     (
@@ -353,6 +381,8 @@ class UploadRecoveryManager:
                         video_hash,
                         total_bytes,
                         destination_channel_id,
+                        privacy_status,
+                        publish_at,
                         now,
                         now
                     )

@@ -11,8 +11,11 @@ class Transcriber:
         self,
         model_size="small",
         device="cpu",
-        compute_type="int8"
+        compute_type="int8",
+        language="en"
     ):
+
+        self.language = None if language == "auto" else language
 
         print(f"[INFO] Loading Whisper model: {model_size}")
 
@@ -30,7 +33,7 @@ class Transcriber:
 
         segments, info = self.model.transcribe(
             audio_path,
-            language="en",
+            language=self.language,
             beam_size=5,
             word_timestamps=True,
             vad_filter=True

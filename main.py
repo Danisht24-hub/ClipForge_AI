@@ -178,7 +178,8 @@ class ClipForgeAI:
 
             device=settings["device"],
 
-            compute_type=settings["compute_type"]
+            compute_type=settings["compute_type"],
+            language=settings.get("language","en")
         )
 
         transcript = transcriber.transcribe(
@@ -317,6 +318,24 @@ class ClipForgeAI:
     source_url=None
     ):
 
+        # Optional category templates for existing automated jobs; absent by default.
+        if not self.config.get("creator_job"):
+            preset=self.config.get("creator_templates", {}).get(category)
+            if preset:
+                import copy
+                from pipeline.creator_settings import normalize, apply_settings
+                settings = normalize(dict(preset, category=category, max_clips=max_clips))
+                clone = copy.copy(self)
+                clone.config = copy.deepcopy(self.config)
+                clone.pipeline_config = clone.config.get("pipeline", {})
+                clone.pipeline_config["reuse_highlights"] = False
+                apply_settings(clone.config, settings)
+                return clone.run(video_path, "v3", max_clips, force, category, source_credit, source_url)
+        def check_cancel(config):
+            if config.get("_creator_cancel_marker"):
+                from pipeline.creator_edit import check_cancel as creator_check
+                creator_check(config)
+        check_cancel(self.config)
         total_start = time.perf_counter()
 
         video_path = Path(video_path).resolve()
@@ -408,6 +427,7 @@ class ClipForgeAI:
         # Stage 1
         # -----------------------------
 
+        check_cancel(self.config)
         self.print_stage(
             1, "AUDIO EXTRACTION"
         )
@@ -432,6 +452,7 @@ class ClipForgeAI:
         # Stage 2
         # -----------------------------
 
+        check_cancel(self.config)
         self.print_stage(
             2, "AI TRANSCRIPTION"
         )
@@ -456,27 +477,30 @@ class ClipForgeAI:
         # Stage 3
         # -----------------------------
 
+        check_cancel(self.config)
         self.print_stage(
             3, "HIGHLIGHT DETECTION"
         )
 
         stage_start = time.perf_counter()
 
-        highlights = self.prepare_highlights(
+        manual = self.config.get("_creator_manual")
+        if manual and self.config.get("creator_job"):
+            from pipeline.creator_edit import manual_highlight
+            highlights = [manual_highlight(transcript, manual)]
+            self.save_json(transcript, transcript_path)
+            self.save_json(highlights, highlights_path)
+            print("[CREATOR] Manual range; automatic scoring skipped")
+        else:
+            highlights = self.prepare_highlights(
+                transcript, audio_path, highlights_path, detector_version,
+                max_clips, force, video_path=video_path
+            )
 
-            transcript,
-
-            audio_path,
-
-            highlights_path,
-
-            detector_version,
-
-            max_clips,
-
-            force,
-            video_path=video_path
-        )
+        if self.config.get("_automation_clip_range"):
+            from pipeline.automation_policy import valid_highlight
+            lo,hi=self.config["_automation_clip_range"]
+            highlights=[h for h in highlights if valid_highlight(h,lo,hi)]
 
         timings["highlight_detection"] = round(
             time.perf_counter() - stage_start,
@@ -492,15 +516,18 @@ class ClipForgeAI:
         # Stage 4
         # -----------------------------
 
+        check_cancel(self.config)
         self.print_stage(
             4, "AUTOMATIC VIDEO EDITING"
         )
 
         stage_start = time.perf_counter()
 
-        editor = VideoEditor(
-            self.config
-        )
+        editor_class = VideoEditor
+        if self.config.get("creator_job"):
+            from pipeline.creative_editor import CreativeVideoEditor
+            editor_class = CreativeVideoEditor
+        editor = editor_class(self.config)
 
         results = editor.render_all(
 
@@ -513,6 +540,16 @@ class ClipForgeAI:
             output_directory
         )
 
+        if self.config.get("_automation_clip_range"):
+            from pipeline.automation_policy import verify_media
+            valid=[]
+            for clip in results:
+                try:
+                    verify_media(clip["video"],minimum=self.config["_automation_clip_range"][0],maximum=self.config["_automation_clip_range"][1]+10,vertical=True)
+                    valid.append(clip)
+                except Exception as exc:
+                    print("[AUTOMATION] Rendered clip excluded by quality gate:",type(exc).__name__)
+            results=valid
         timings["rendering"] = round(
             time.perf_counter() - stage_start,
             2
@@ -521,6 +558,7 @@ class ClipForgeAI:
         # Stage 5: Metadata generation
         # ======================================
 
+        check_cancel(self.config)
         self.print_stage(
             5, "AUTOMATIC METADATA GENERATION"
         )
@@ -548,8 +586,19 @@ class ClipForgeAI:
                 source_credit=source_credit
             )
 
+            rendered_by_rank = {clip["rank"]: clip for clip in results}
             for item in publishing_metadata:
                 item["source_url"] = source_url
+                if self.config.get("_automation_clip_range"):
+                    policy=self.config.get("automation_policy",{})
+                    tags=[t for t in policy.get("hashtags","").split() if t.startswith("#") and len(t)<=60]
+                    item["hashtags"]=list(dict.fromkeys([*item.get("hashtags",[]),*tags]))[:30]
+                    if policy.get("description"):
+                        item["description"]=(item.get("description","")+"\n\n"+policy["description"])[:5000]
+                rendered = rendered_by_rank.get(item.get("rank"), {})
+                if "rendered_duration" in rendered:
+                    item["source_duration"] = item["duration"]
+                    item["duration"] = rendered["rendered_duration"]
 
             generator.save(
                 publishing_metadata,
@@ -573,6 +622,7 @@ class ClipForgeAI:
         # Stage 6: Publishing queue
         # ======================================
 
+        check_cancel(self.config)
         self.print_stage(
             6, "PUBLISHING QUEUE"
         )
@@ -656,6 +706,7 @@ class ClipForgeAI:
         # Stage 7
         # -----------------------------
 
+        check_cancel(self.config)
         self.print_stage(
             7, "GENERATION REPORT"
         )
@@ -687,6 +738,8 @@ class ClipForgeAI:
             "detector": detector_version,
 
             "highlights_selected": len(highlights),
+            "selection_mode": "manual" if manual else "automatic",
+            "highlights_not_rendered": max(0,len(highlights)-len(results)),
 
             "clips_generated": len(results),
 

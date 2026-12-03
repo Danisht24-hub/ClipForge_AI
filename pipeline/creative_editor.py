@@ -1,0 +1,107 @@
+"""Opt-in creative rendering. No changes to legacy rendering unless selected."""
+import math
+import subprocess
+from pathlib import Path
+from pipeline.video_editor import VideoEditor
+from pipeline.smart_reframe import ReframePlan, crop_filter
+
+LAYOUTS = ('blurred_background', 'gaming_split', 'center_crop', 'smart_crop', 'original')
+
+def region(value):
+    v = tuple(float(x) for x in (value.split(',') if isinstance(value,str) else value))
+    if len(v)!=4 or not all(math.isfinite(x) for x in v): raise ValueError('Use four normalized coordinates x,y,w,h')
+    x,y,w,h=v
+    if min(x,y)<0 or min(w,h)<.02 or x+w>1.000001 or y+h>1.000001: raise ValueError('Facecam region must fit inside input')
+    return v
+
+def layout_for(mode,width,height,facecam=None,split=.35):
+    if mode=='center_crop': return crop_filter(ReframePlan(((0.,.5),),.8),width,height)
+    if mode!='gaming_split': return None
+    x,y,w,h=region(facecam)
+    split=float(split)
+    if not .2<=split<=.5: raise ValueError('Facecam split must be 20–50%')
+    top=int(height*split)//2*2; bottom=height-top
+    def fit(h): return f'scale={width}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1'
+    return (f'[0:v]split=2[face][game];[face]crop=w=trunc(iw*{w}/2)*2:h=trunc(ih*{h}/2)*2:x=iw*{x}:y=ih*{y},'+fit(top)+'[top];[game]'+fit(bottom)+'[bottom];[top][bottom]vstack=inputs=2[vertical]')
+
+class CreativeVideoEditor(VideoEditor):
+    def __init__(self,config):
+        super().__init__(config); self.creative=config['creator_job']
+    def estimate_reframe(self,video_path,start,duration,width,height):
+        # Prefer the project's existing YuNet model on OpenCV builds without Haar support.
+        from pipeline.creator_tracking import yunet_plan
+        path=self.config.get('layout',{}).get('yunet_model')
+        try:
+            plan=yunet_plan(video_path,start,duration,width,height,path)
+            if plan is not None: return plan
+        except Exception as exc:
+            print('[CREATOR] YuNet unavailable:',type(exc).__name__)
+        try: return super().estimate_reframe(video_path,start,duration,width,height)
+        except Exception: return None
+    def build_command(self,video_path,start,duration,subtitle_path,output_path,encoder,layout_filter=None):
+        mode=self.creative['layout']; w=self.video_config['width']; h=self.video_config['height']
+        facecam=self.creative.get('facecam')
+        if mode=='gaming_split' and self.creative.get('auto_facecam'):
+            from pipeline.creator_tracking import corner_facecam
+            try:
+                estimate=corner_facecam(video_path,start,duration,self.config.get('layout',{}).get('yunet_model'))
+            except Exception:
+                estimate=None
+            if estimate is not None:
+                facecam=estimate
+                print('[CREATOR] Stable corner face region estimated')
+            else:
+                print('[CREATOR] Facecam estimate unavailable; using manual region')
+        layout_filter=layout_for(mode,w,h,facecam,self.creative.get('split',.35)) or layout_filter
+        command=super().build_command(video_path,start,duration,subtitle_path,output_path,encoder,layout_filter)
+        if not self.creative.get('captions',True):
+            i=command.index('-filter_complex')+1; command[i]=command[i].split(';[vertical]ass=')[0]; command[command.index('-map')+1]='[vertical]'
+        return command
+    def render_clip(self,video_path,transcript,highlight,output_directory):
+        result=super().render_clip(video_path,transcript,highlight,output_directory)
+        mode=self.creative['layout']
+        if mode in ('gaming_split','center_crop'): result['layout']=mode
+        music=self.creative.get('music'); outro=self.creative.get('outro')
+        if self.creative.get('brand') and not outro:
+            from pipeline.creator_brand import build_outro
+            directory=Path(output_directory)/'brand'; directory.mkdir(parents=True,exist_ok=True)
+            outro=str(build_outro(Path(self.creative['brand']),directory,self.video_config))
+            self.creative['outro']=outro
+        if music or outro:
+            path=Path(result['video']); temp=path.with_name(path.stem+'_creative.tmp.mp4')
+            try:
+                finish(path,temp,self.creative,self.video_config)
+                temp.replace(path)
+            finally: temp.unlink(missing_ok=True)
+            result['rendered_duration']=probe_duration(path)
+        return result
+
+def probe_duration(path):
+    return float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',str(path)],text=True).strip())
+
+def has_audio(path):
+    return bool(subprocess.check_output(['ffprobe','-v','error','-select_streams','a:0','-show_entries','stream=index','-of','csv=p=0',str(path)],text=True).strip())
+
+def finish(path,out,settings,video):
+    """Mix licensed music and append a supplied branded MP4; normalize streams."""
+    w,h,fps=(int(video[k]) for k in ('width','height','fps')); dur=probe_duration(path)
+    if not 0<dur<=600: raise ValueError('Invalid rendered duration')
+    music,outro=settings.get('music'),settings.get('outro'); gain=float(settings.get('music_volume',.10))
+    if not 0<=gain<=.3: raise ValueError('Music volume must be 0–30%')
+    cmd=['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y','-i',str(path)]; filters=[]; n=1
+    if music: cmd+=['-stream_loop','-1','-i',str(music)]; mi=n; n+=1
+    if outro: cmd+=['-i',str(outro)]; oi=n; od=probe_duration(outro)
+    if outro and not .1<=od<=10: raise ValueError('Outro must be 0.1–10 seconds')
+    def audio(i,d,label,source):
+        prefix=f'[{i}:a]' if has_audio(source) else 'anullsrc=r=48000:cl=stereo,'
+        filters.append(prefix+f'aresample=48000,aformat=channel_layouts=stereo,apad,atrim=duration={d},asetpts=PTS-STARTPTS[{label}]')
+    audio(0,dur,'speech',path); a='speech'
+    if music:
+        filters.append(f'[{mi}:a]aresample=48000,aformat=channel_layouts=stereo,volume={gain},atrim=duration={dur},afade=t=in:d=0.5,afade=t=out:st={max(0,dur-.7)}:d=0.7,asetpts=PTS-STARTPTS[music]')
+        filters.extend(['[speech]asplit=2[voice][key]','[music][key]sidechaincompress=threshold=0.025:ratio=6:attack=20:release=300[ducked]','[voice][ducked]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[mixed]']); a='mixed'
+    if outro:
+        def normalize(i,label): filters.append(f'[{i}:v]fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,setpts=PTS-STARTPTS[{label}]')
+        normalize(0,'v0'); normalize(oi,'v1'); audio(oi,od,'a1',outro)
+        filters.append(f'[v0][{a}][v1][a1]concat=n=2:v=1:a=1[v][a]'); maps=['-map','[v]','-map','[a]']; enc=['-c:v','libx264','-preset','fast','-crf','20']
+    else: maps=['-map','0:v:0','-map',f'[{a}]']; enc=['-c:v','copy']
+    subprocess.run(cmd+['-filter_complex_threads','2','-filter_complex',';'.join(filters)]+maps+enc+['-c:a','aac','-b:a','192k','-movflags','+faststart',str(out)],check=True,timeout=1800)

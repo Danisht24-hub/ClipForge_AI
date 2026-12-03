@@ -189,6 +189,13 @@ class YouTubeUploader:
                 "before uploading."
             )
 
+        status = {"privacyStatus": ("public" if self.config.get("_authorized_upload_privacy") == "public" else "private"), "selfDeclaredMadeForKids": made_for_kids}
+        if clip.get("_publish_at"):
+            from pipeline.lifecycle import utc
+            if not self.config.get("_authorized_schedule") or status["privacyStatus"] != "private":
+                raise ValueError("Scheduled publishing is not authorized.")
+            status["publishAt"] = utc(clip["_publish_at"]).isoformat().replace("+00:00", "Z")
+
         return {
 
             "snippet": {
@@ -203,15 +210,7 @@ class YouTubeUploader:
 
             },
 
-            "status": {
-
-                "privacyStatus": "private",
-
-                "selfDeclaredMadeForKids": (
-                    made_for_kids
-                )
-
-            }
+            "status": status
 
         }
 
@@ -234,6 +233,16 @@ class YouTubeUploader:
 
         body = self.prepare_metadata(clip)
 
+        if recovery_state and recovery_state.get("privacy_status", "private") != body["status"]["privacyStatus"]:
+            raise RuntimeError("Upload privacy changed; reconcile the existing attempt first.")
+
+        if recovery_state and recovery_state.get("publish_at") != clip.get("_publish_at"):
+            raise RuntimeError("Scheduled publication changed; reconcile existing attempt.")
+        if clip.get("_publish_at"):
+            from datetime import datetime, timezone, timedelta
+            from pipeline.lifecycle import utc
+            if utc(clip["_publish_at"]) <= datetime.now(timezone.utc)+timedelta(minutes=1):
+                raise RuntimeError("Scheduled publication time is too close or already past.")
         queue_id = clip.get("id")
 
         if recovery_manager is not None and queue_id is None:
@@ -328,7 +337,7 @@ class YouTubeUploader:
 
         print(f"Title: {body['snippet']['title']}")
         print(f"File: {video_path.name}")
-        print("Privacy: private")
+        print("Privacy:", body["status"]["privacyStatus"])
 
         # Open and persist the session separately, before next_chunk can send media.
         if recovery_manager is not None and not request.resumable_uri:
@@ -445,9 +454,10 @@ class YouTubeUploader:
             "privacy_status": response.get(
                 "status", {}
             ).get(
-                "privacyStatus", "private"
+                "privacyStatus", "unknown"
             ),
 
+            "publish_at": response.get("status", {}).get("publishAt"),
             "upload_time": elapsed,
 
             "channel_id": self.channel["channel_id"]

@@ -5,6 +5,7 @@ from dataclasses import dataclass, asdict
 from pipeline.source_config import SourceConfigManager
 from pipeline.source_registry import SourceRegistry
 from pipeline.processing_queue import ProcessingQueue
+from pipeline.backfill import MARKER
 
 
 logger = logging.getLogger(
@@ -381,7 +382,7 @@ class ProcessingScheduler:
                     priority=self.settings.get(
                         "default_priority",
                         100
-                    ),
+                    ) - (1 if video.get("error_message") == MARKER else 0),
 
                     max_attempts=self.settings.get(
                         "max_attempts",

@@ -1,0 +1,9 @@
+# Historical content backfill — add-on for ClipForge 1.0.0-alpha
+
+Stop the dashboard-owned orchestrator and any external scheduled worker, then stop the dashboard. Run the manifest installer from the patch using `--project` pointing to the existing project. Run `python tests/run_regression.py` and restart the dashboard. No private configuration or database is replaced by installation.
+
+Open `/automation-setup#backfill` on the local dashboard. Select an enabled authorized source, choose latest or last seven days, set a maximum (1–10, default 5), explicitly confirm, and click Queue historical videos. This action performs normal YouTube channel discovery and may take time. It only releases matching already registered baseline records. Start the orchestrator afterward; the usual scheduler, metadata verifier, storage policy, clipping, duplicate checks, upload policy and YouTube scheduling remain in force. Historical jobs receive one lower priority than normal newly discovered jobs. Running jobs are not preempted.
+
+The seven-day filter excludes unknown publication dates. The latest option sorts known dates newest first, with unknown dates last. Existing jobs (including failed/cancelled), skipped records and processed videos are not reset. Repeating a request can release further eligible baseline records but cannot release the same record again. This is a manual bounded backfill, not a continuous historical scanner or a guarantee of a filled 21-slot backlog. Upload rate limits still apply. No downloads or uploads occur during the backfill button action itself; starting the orchestrator under saved public settings can result in public scheduled uploads.
+
+Tests: `tests/test_backfill.py` uses real temporary SQLite databases and injected channel discovery, with no YouTube calls. Live discovery and Windows full regression still require local verification.
