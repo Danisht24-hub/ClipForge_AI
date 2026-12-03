@@ -1,6 +1,6 @@
 # ClipForge AI — Development Roadmap
 
-## Current Version: v0.3.0
+## Development checkpoint: v0.4.0-alpha
 
 Status: Alpha / Active Development
 
@@ -32,7 +32,7 @@ Status: Alpha / Active Development
 
 ## Part II — Autonomous Infrastructure
 
-Phases 18–22 have implementations in the development branch and local component tests. Remaining unchecked items indicate integration or production validation, not necessarily absent code. Phase 23 is not started.
+Phases 18–22 have implementations in the development branch and local component tests. Remaining unchecked items indicate integration or production validation, not necessarily absent code. The advanced alpha adds baseline implementations across Phases 23–30; unchecked items represent future capabilities or validation, not a claim of production completion.
 
 ### Phase 18 — Source Monitoring
 
@@ -76,61 +76,50 @@ Phases 18–22 have implementations in the development branch and local componen
 
 ### Phase 23 — Duplicate Intelligence
 
-- [ ] Source timestamp-based deduplication
-- [ ] Perceptual video hashing
-- [ ] Transcript similarity detection
-- [ ] Cross-render duplicate detection
+- [x] Source timestamp overlap, ordered frame pHash, transcript shingle and spectral audio comparisons
+- [x] Persistent duplicate review and cross-render synthetic test
+- [ ] Large-library scalability and threshold calibration on representative content
+- [ ] Semantic duplicate detection across heavily edited or rearranged content
 
 ## Part III — Advanced Features
 
 ### Phase 24 — Background Operation
 
-- [ ] Windows background execution
-- [ ] Automatic startup
-- [ ] Process supervision
+- [x] Windows Task Scheduler helper with optional user-logon trigger
+- [x] Existing orchestrator process supervision and containment
+- [ ] Real Task Scheduler installation, restart and long-running validation on Windows
 
 ### Phase 25 — Multi-Channel Publishing
 
-- [ ] Multiple YouTube channels
-- [ ] Separate OAuth credentials
-- [ ] Channel-specific publishing policies
-- [ ] Channel-specific upload limits
+- [x] Isolated channel profiles, databases, sources, OAuth token paths and upload limits
+- [ ] Live validation of multiple separately authorized destination accounts
+- [ ] Shared resource arbitration and centralized cross-channel scheduling
 
 ### Phase 26 — Dashboard
 
-- [ ] Processing job visualization
-- [ ] Video preview
-- [ ] Publishing queue management
-- [ ] Resource monitoring
-- [ ] Configuration interface
+- [x] Local processing and publishing status, media previews, manual decisions, duplicate review
+- [x] Optional dashboard-owned process controls and free-disk display
+- [ ] Configuration editor, advanced hardware monitoring, remote authenticated access
 
 ### Phase 27 — Performance Analytics
 
-- [ ] YouTube performance metrics
-- [ ] Engagement analysis
-- [ ] Clip performance tracking
-- [ ] Feedback-driven optimization
+- [x] Read-only Data API counter snapshots, view deltas, interaction-rate proxy and dashboard display
+- [ ] Live analytics validation; retention/watch-time via YouTube Analytics API
+- [ ] Feedback-driven model optimization
 
 ### Phase 28 — Advanced Highlight Detection
 
-- [ ] Semantic content analysis
-- [ ] Multimodal scoring
-- [ ] Context-aware clip boundaries
-- [ ] Content-specific highlight strategies
-- [ ] Improved narrative completeness
+- [x] Experimental V3 fusion of V2 content/audio score, visual motion and lexical distinctiveness
+- [x] Existing boundary adjustment and candidate overlap suppression retained
+- [ ] Embedding/LLM semantic understanding, stronger narrative completeness and benchmark evaluation
 
 ### Phase 29 — Intelligent Editing
 
-- [ ] Speaker-aware layouts
-- [ ] Dynamic subtitle positioning
-- [ ] Adaptive caption styles
-- [ ] Scene-aware editing
-- [ ] Optional automated reframing
+- [x] Optional face-guided interpolated crop, blurred-background fallback, per-clip caption placement
+- [ ] Multi-speaker diarization, scene-aware tracking, adaptive caption styles and real-footage validation
 
 ### Phase 30 — Autonomous Operation
 
-- [ ] End-to-end automated workflow
-- [ ] Policy-compliant publishing
-- [ ] Reliable failure recovery
-- [ ] Long-running system validation
-- [ ] Production readiness testing
+- [x] Unified local launcher, configuration doctor, dashboard and regression allowlist
+- [x] Existing manual approval, authorization checks, private uploading and recovery safeguards preserved
+- [ ] Authorized live end-to-end processing/upload recovery, GPU inference, long-run and production readiness tests

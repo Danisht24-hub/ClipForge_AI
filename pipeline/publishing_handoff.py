@@ -482,6 +482,10 @@ class PublishingHandoff:
                     auto_approve=False
                 )
 
+                if self.config.get("duplicates", {}).get("enabled", False) is True:
+                    from pipeline.duplicate_intelligence import index_registered_metadata
+                    index_registered_metadata(publishing_queue, metadata, self.publishing.get("channel_id", "default"))
+
                 added = response.get("added", 0)
 
                 duplicates = response.get(

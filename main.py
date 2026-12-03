@@ -10,6 +10,7 @@ from pipeline.audio_extraction import extract_audio
 from pipeline.transcription import Transcriber
 from pipeline.highlight_detection import HighlightDetector
 from pipeline.highlight_detection_v2 import HighlightDetectorV2
+from pipeline.highlight_detection_v3 import HighlightDetectorV3
 from pipeline.video_editor import VideoEditor
 from pipeline.metadata_generator import MetadataGenerator
 from pipeline.publishing_queue import PublishingQueue
@@ -209,7 +210,8 @@ class ClipForgeAI:
         highlights_path,
         detector_version,
         max_clips,
-        force=False
+        force=False,
+        video_path=None
     ):
 
         reuse = self.pipeline_config.get(
@@ -273,18 +275,23 @@ class ClipForgeAI:
                 detector_config
             )
 
+        elif detector_version == "v3":
+
+            detector_config = dict(self.config["highlights_v2"])
+            detector_config.update(self.config.get("highlights_v3", {}))
+            detector_config["max_clips"] = max_clips
+            detector = HighlightDetectorV3(detector_config, self.config.get("visual_analysis", {}))
+
         else:
 
             raise ValueError(
                 f"Unknown detector: {detector_version}"
             )
 
-        highlights = detector.detect(
-
-            transcript,
-
-            audio_path
-        )
+        if detector_version == "v3":
+            highlights = detector.detect(transcript, audio_path, video_path=video_path)
+        else:
+            highlights = detector.detect(transcript, audio_path)
 
         detector.save(
 
@@ -467,7 +474,8 @@ class ClipForgeAI:
 
             max_clips,
 
-            force
+            force,
+            video_path=video_path
         )
 
         timings["highlight_detection"] = round(
@@ -605,6 +613,10 @@ class ClipForgeAI:
                     "auto_approve", False
                 )
             )
+
+            if self.config.get("duplicates", {}).get("enabled", False) is True:
+                from pipeline.duplicate_intelligence import index_registered_metadata
+                index_registered_metadata(queue, publishing_metadata, publishing_config.get("channel_id", "default"))
 
             print(
                 f"[QUEUE] Newly registered: "
@@ -774,7 +786,7 @@ def main():
 
     parser.add_argument(
         "--detector",
-        choices=["v1", "v2"],
+        choices=["v1", "v2", "v3"],
         default=None
     )
 

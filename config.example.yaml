@@ -1,6 +1,6 @@
 project:
   name: ClipForge AI
-  version: "0.4.0-alpha"
+  version: "0.5.0-alpha"
 
 transcription:
   model: small
@@ -153,7 +153,8 @@ rendering:
   max_retries: 2
 
 layout:
-  mode: blurred_background
+  mode: blurred_background # optional: smart_crop
+  adaptive_caption_position: true
 
   background_blur: 25
   background_brightness: -0.15
@@ -187,7 +188,7 @@ visual_analysis:
     motion_spikes: 0.30
 pipeline:
   name: ClipForge AI
-  version: "0.4.0-alpha"
+  version: "0.5.0-alpha"
 
   highlight_detector: v1
 
@@ -478,3 +479,17 @@ orchestrator:
     publishing_handoff: true
 
     publishing_worker: false
+    analytics: false
+# Phase 23: local duplicate review, opt in in config.yaml
+duplicates:
+  enabled: false
+
+# Optional multimodal heuristic detector (select v3 in a source or --detector v3).
+highlights_v3:
+  visual_weight: 0.20
+  lexical_weight: 0.10
+
+# Read-only API polling; disabled until explicitly configured.
+analytics:
+  enabled: false
+  poll_interval_seconds: 3600

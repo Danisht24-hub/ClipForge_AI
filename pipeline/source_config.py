@@ -68,7 +68,7 @@ class SourceConfig:
                 f"Source '{self.id}' contains a placeholder channel ID."
             )
 
-        if self.detector not in ("v1", "v2"):
+        if self.detector not in ("v1", "v2", "v3"):
             raise ValueError(
                 f"Invalid detector for source '{self.id}'."
             )

@@ -2,13 +2,12 @@
 
 ### AI-Powered Video Clipping and Automated Publishing Framework
 
-![Version](https://img.shields.io/badge/version-0.3.0-blue)
+![Version](https://img.shields.io/badge/version-0.5.0--alpha-blue)
 ![Python](https://img.shields.io/badge/Python-3.11-blue?logo=python)
 ![FFmpeg](https://img.shields.io/badge/FFmpeg-Video%20Processing-green?logo=ffmpeg)
 ![CUDA](https://img.shields.io/badge/NVIDIA-CUDA-76B900?logo=nvidia)
 ![SQLite](https://img.shields.io/badge/Database-SQLite-blue?logo=sqlite)
 ![YouTube](https://img.shields.io/badge/YouTube-Data%20API%20v3-red?logo=youtube)
-![License](https://img.shields.io/badge/License-MIT-yellow)
 ![Status](https://img.shields.io/badge/Status-Alpha-orange)
 
 ClipForge AI is a modular, AI-powered video processing and publishing
@@ -22,6 +21,26 @@ integration into a unified pipeline.
 
 ClipForge AI is designed for local execution, with online connectivity
 required primarily for remote video ingestion and publishing.
+
+---
+
+## Advanced local alpha (Phases 23–30)
+
+The advanced development build adds duplicate review, isolated channel profiles,
+Windows Task Scheduler helpers, a localhost dashboard, read-only YouTube
+performance snapshots, experimental V3 multimodal highlight scoring and
+face-guided reframing, and a unified application launcher.
+
+```powershell
+python clipforge.py configure
+python tests/run_regression.py
+python clipforge.py dashboard --allow-control
+```
+
+Open `http://127.0.0.1:8765/`. No upload, download, or background task starts
+merely by opening the dashboard. All existing authorization and upload switches
+are preserved. See [ADVANCED_ALPHA.md](ADVANCED_ALPHA.md) for operation,
+configuration, testing scope, and known limitations.
 
 ---
 
@@ -107,7 +126,7 @@ Phases 18–22 add metadata-only source monitoring, a persistent processing queu
 
 Inspect state with `python source_monitor.py --stats`, `python processing_queue.py stats`, `python publishing_service.py --stats`, `python upload_recovery.py list`, and `python orchestrator.py --status`. Use `python orchestrator.py --run-once` for periodic tasks. The recovery CLI requires operator confirmation for reconciliation; do not retry uncertain uploads as fresh uploads. Keep the database and session URIs private.
 
-Live session restoration, Windows orphan process cleanup and end-to-end autonomous operation remain experimental. CPU transcription was previously exercised; GPU inference requires a separate diagnostic. This is not a production readiness claim.
+The offline regression audit passed 16/16 suites at the previous checkpoint, including simulated upload recovery and a Windows Job Object parent/child termination check. Live session restoration, crash-window containment and unattended end-to-end operation remain experimental. GPU inference was blocked by a missing cached model. This is not a production readiness claim.
 
 ## System Architecture
 
@@ -309,7 +328,7 @@ where.exe cudnn64_9.dll
 Run the GPU diagnostic script:
 
 ```bash
-python test_gpu.py
+python tests/test_gpu.py
 ```
 
 NVENC encoding and CUDA transcription are separate acceleration
@@ -369,31 +388,31 @@ Generated clips can be registered in a persistent SQLite database.
 ### Queue Statistics
 
 ```bash
-python test_queue.py --stats
+python tests/test_queue.py --stats
 ```
 
 ### List Queued Videos
 
 ```bash
-python test_queue.py --list
+python tests/test_queue.py --list
 ```
 
 ### Approve a Clip
 
 ```bash
-python test_queue.py --approve 1
+python tests/test_queue.py --approve 1
 ```
 
 ### Reject a Clip
 
 ```bash
-python test_queue.py --reject 1
+python tests/test_queue.py --reject 1
 ```
 
 ### List Approved Clips
 
 ```bash
-python test_queue.py --list --status approved
+python tests/test_queue.py --list --status approved
 ```
 
 ### Queue Lifecycle
@@ -440,13 +459,13 @@ credentials/client_secrets.json
 Run the authentication script:
 
 ```bash
-python test_youtube_auth.py
+python tests/test_youtube_auth.py
 ```
 
 Verify unattended authentication:
 
 ```bash
-python test_youtube_auth.py --non-interactive
+python tests/test_youtube_auth.py --non-interactive
 ```
 
 Authentication tokens are generated locally and must never be
@@ -462,13 +481,13 @@ reauthorization.
 Perform a dry run:
 
 ```bash
-python test_youtube_upload.py --id 1
+python tests/test_youtube_upload.py --id 1
 ```
 
-Execute an authorized private upload:
+The diagnostic is dry-run only. The publishing service selects an eligible approved clip (not necessarily queue ID 1). Keep auto-upload disabled until validation is complete:
 
 ```bash
-python test_youtube_upload.py --id 1 --execute
+python publishing_service.py --stats
 ```
 
 ---
@@ -527,7 +546,7 @@ API endpoints.
 Test connectivity using:
 
 ```bash
-python test_network.py
+python tests/test_network.py
 ```
 
 The continuous worker is designed to retry temporary connection
@@ -541,7 +560,7 @@ uncertain completion status.
 Initial development and testing have been performed using:
 
 - Windows
-- Python 3.13
+- Python 3.11.9 (verified development environment)
 - NVIDIA GeForce RTX 2050
 - FFmpeg with NVENC support
 - CUDA Toolkit 12.8
@@ -557,17 +576,16 @@ testing are planned for future releases.
 ClipForge AI is currently an alpha-stage project.
 
 - Highlight selection is primarily heuristic.
-- Fully autonomous source monitoring is not yet implemented.
+- Metadata source monitoring is implemented; unattended end-to-end processing remains unverified.
 - Public video publishing is not yet implemented.
-- File-hash deduplication does not detect all semantically
-  equivalent video clips.
-- Persistent recovery of interrupted uploads is not yet implemented.
+- Experimental perceptual, audio, transcript, and source-overlap fingerprints can flag near duplicates. They do not establish semantic equivalence or guarantee duplicate-free publishing.
+- Persistent local upload recovery is implemented; live interrupted YouTube uploads remain unverified.
 - Automated outage recovery requires additional integration testing.
-- The publishing worker is intended for single-instance operation.
+- One publishing worker per isolated channel profile is supported; cross-profile scheduling and resource arbitration are not yet implemented.
 - GPU inference performance requires further benchmarking.
 - Publishing storage currently archives videos before uploading,
   rather than at initial queue registration.
-- A graphical dashboard is not yet available.
+- The local dashboard is available; it is not a remote, multi-user, or production management service.
 
 ---
 
@@ -587,19 +605,10 @@ The framework does not grant permission to reuse third-party content.
 
 ## Roadmap
 
-Planned development includes:
-
-- Automatic source monitoring
-- Persistent video processing jobs
-- Automatic processing workers
-- Central pipeline orchestration
-- Persistent upload recovery
-- Content-level duplicate detection
-- Advanced highlight intelligence
-- Intelligent visual editing
-- Multi-channel publishing
-- Performance analytics
-- Graphical dashboard
+The core and autonomous infrastructure and advanced alpha features have
+implementations. Remaining milestones include live authorized end-to-end
+validation, long-running Windows operation, model/runtime verification, stronger
+semantic analysis and editing, and production hardening.
 
 See [ROADMAP.md](ROADMAP.md) for detailed development plans.
 
@@ -607,7 +616,7 @@ See [ROADMAP.md](ROADMAP.md) for detailed development plans.
 
 ## License
 
-MIT License.
+The repository does not currently contain a standard software license. No general reuse permission is asserted here; see the existing LICENSE file.
 
 See [LICENSE](LICENSE) for details.
 
@@ -620,3 +629,29 @@ Developed by Danish Thakur.
 ClipForge AI is an independent engineering project exploring
 artificial intelligence, GPU-accelerated multimedia processing,
 and automated content publishing infrastructure.
+## Offline regression audit
+
+From the repository root in the activated virtual environment: `python tests/run_regression.py`. Manual diagnostics (including GPU and live API checks) are excluded. The allowlist includes the consolidated Phase 23–30 synthetic-media and localhost checks. Windows Job Object containment is experimental; startup attachment has a small race before containment is established. Automatic processing and uploading should remain disabled until integration validation is complete.
+
+
+## Advanced Alpha Validation
+
+Validated on Windows with Python 3.11.9 and NVIDIA RTX 2050:
+
+- All 17 regression suites passed across the latest test runs.
+- CUDA Whisper Small inference successfully executed.
+- NVENC vertical video rendering successfully executed.
+- V3 highlight detection generated two reviewed clips from a five-minute video.
+- Real-world perceptual duplicate detection successfully identified redundant clips.
+- Live YouTube OAuth refresh and analytics retrieval succeeded.
+- Local dashboard and publishing review controls verified.
+- Windows Task Scheduler background execution verified.
+- No remaining supervised processes observed after scheduled task termination.
+- Production SQLite database integrity checks passed.
+
+Remaining limitations include live interrupted-upload recovery,
+face-guided cropping on the installed OpenCV build, graceful
+scheduled-task shutdown, and fully unattended authorized
+source-to-upload operation.
+
+Automatic processing and uploading remain disabled by default.

@@ -18,7 +18,7 @@ class ProcessingQueue:
         "cancelled",
     }
 
-    VALID_DETECTORS = {"v1", "v2"}
+    VALID_DETECTORS = {"v1", "v2", "v3"}
 
     VALID_CATEGORIES = {
         "general",

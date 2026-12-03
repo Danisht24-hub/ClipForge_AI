@@ -7,6 +7,7 @@ from pathlib import Path
 
 from pipeline.subtitles import SubtitleGenerator
 from pipeline.vertical_layout import VerticalLayout
+from pipeline.smart_reframe import estimate_reframe, crop_filter
 
 
 class VideoEditor:
@@ -84,10 +85,11 @@ class VideoEditor:
         duration,
         subtitle_path,
         output_path,
-        encoder
+        encoder,
+        layout_filter=None
     ):
 
-        layout_filter = self.layout.build_filter()
+        layout_filter = layout_filter or self.layout.build_filter()
 
         full_filter = (
             layout_filter
@@ -182,13 +184,34 @@ class VideoEditor:
             / f"{video_path.stem}_short_{rank:02d}.mp4"
         )
 
-        subtitle_path = Path(
-            "output/subtitles"
-        ) / (
-            f"{video_path.stem}_short_{rank:02d}.ass"
-        )
+        # Keep subtitle files inside each rendered job/clip directory.
+        subtitle_path = output_directory / "subtitles" / f"{video_path.stem}_short_{rank:02d}.ass"
+        layout_filter = None
+        subtitle_generator = self.subtitle_generator
+        selected_layout = self.config.get("layout", {}).get("mode", "blurred_background")
+        if selected_layout == "smart_crop":
+            width = self.video_config.get("width", 1080)
+            height = self.video_config.get("height", 1920)
+            try:
+                plan = estimate_reframe(video_path, start, duration, width, height)
+            except Exception as error:
+                print("[SMART CROP] Detection unavailable:", type(error).__name__)
+                plan = None
+            if plan is not None:
+                layout_filter = crop_filter(plan, width, height)
+                settings = dict(self.config["subtitles"])
+                if self.config.get("layout", {}).get("adaptive_caption_position", True):
+                    # ASS uses the configured script resolution (1080x1920 by default).
+                    settings["position_y"] = round(1920 * plan.caption_fraction)
+                subtitle_generator = SubtitleGenerator(settings)
+                selected_layout = "face_guided_crop"
+            else:
+                fallback_config = dict(self.config)
+                fallback_config["layout"] = dict(self.config.get("layout", {}), mode="blurred_background")
+                layout_filter = VerticalLayout(fallback_config).build_filter()
+                selected_layout = "blurred_background_fallback"
 
-        self.subtitle_generator.generate_ass(
+        subtitle_generator.generate_ass(
             transcript,
             subtitle_path,
             start_time=start,
@@ -234,7 +257,8 @@ class VideoEditor:
                 duration,
                 "captions.ass",
                 output_path,
-                encoder
+                encoder,
+                layout_filter=layout_filter
             )
 
             used_encoder = encoder
@@ -266,7 +290,8 @@ class VideoEditor:
                     duration,
                     "captions.ass",
                     output_path,
-                    fallback
+                    fallback,
+                    layout_filter=layout_filter
                 )
 
                 subprocess.run(
@@ -297,6 +322,7 @@ class VideoEditor:
             "duration": duration,
             "score": highlight["score"],
             "encoder": used_encoder,
+            "layout": selected_layout,
             "video": str(output_path),
             "subtitles": str(subtitle_path)
         }

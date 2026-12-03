@@ -145,7 +145,7 @@ class PublishingWorker:
 
     def initialize_logging(self):
 
-        log_directory = Path("logs")
+        log_directory = Path(self.publishing_config.get("log_directory", "logs"))
 
         log_directory.mkdir(
             parents=True,
@@ -503,6 +503,29 @@ class PublishingWorker:
         ):
 
             return "disabled"
+
+        if self.config.get("duplicates", {}).get("enabled", False) is True:
+            from pipeline.duplicate_intelligence import DuplicateIndex
+            try:
+                index = DuplicateIndex(self.queue.database_path)
+                # Index older records first; never silently bypass unreadable history.
+                for previous in sorted(self.queue.get_clips(),key=lambda c:c["id"]):
+                    if (previous["id"] < queue_id and previous["channel_id"] == self.channel_id
+                            and previous["status"] != "rejected"):
+                        archived = self.recovery.get_state(previous["id"])
+                        if archived and archived.get("stored_path"):
+                            previous = dict(previous, video_path=archived["stored_path"])
+                        elif not Path(previous["video_path"]).is_file():
+                            stored = self.storage.storage_directory / (previous["video_hash"] + Path(previous["video_path"]).suffix.lower())
+                            previous = dict(previous, video_path=str(stored))
+                        index.inspect(previous)
+                assessment = index.inspect(clip)
+                if assessment["matches"] and not assessment["reviewed"]:
+                    self.logger.warning("Duplicate review required for queue ID %s", queue_id)
+                    return "duplicate_review_required"
+            except Exception:
+                self.logger.exception("Duplicate assessment failed")
+                return "duplicate_assessment_error"
 
         expected_channel = self.youtube_config.get(
             "expected_channel_id"

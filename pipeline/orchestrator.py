@@ -287,6 +287,11 @@ class ClipForgeOrchestrator:
                 ) is True
             )
         }
+        definitions["analytics"] = {
+            "script": "analytics.py",
+            "enabled": self.config.get("analytics", {}).get("enabled") is True
+                       and self.service_settings.get("analytics", False) is True
+        }
         for name, definition in definitions.items():
 
             self.services[name] = ManagedService(

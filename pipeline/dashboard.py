@@ -1,0 +1,256 @@
+"""Local-only dashboard; no credentials, session URIs or arbitrary file access."""
+import hmac
+import html
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+from collections import Counter
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+import yaml
+from pipeline.publishing_queue import PublishingQueue
+from pipeline.processing_queue import ProcessingQueue
+from pipeline.source_registry import SourceRegistry
+from pipeline.orchestrator_state import OrchestratorState
+from pipeline.duplicate_intelligence import DuplicateIndex
+from pipeline.analytics import PerformanceAnalytics
+from pipeline.application_lock import ApplicationLock
+from pipeline.process_containment import attach_process, close_process_job
+
+
+class Dashboard:
+    def __init__(self, root, config_path, allow_control=False):
+        self.root=Path(root).resolve()
+        self.config_path=Path(config_path).resolve()
+        self.original=self.config_path.read_bytes()
+        self.config=yaml.safe_load(self.original.decode('utf-8-sig'))
+        self.pub=self.config.get('publishing',{})
+        self.proc=self.config.get('processing',{})
+        self.source=self.config.get('source_monitor',{})
+        self.orch=self.config.get('orchestrator',{})
+        self.channel=self.pub.get('channel_id','default')
+        self.queue=PublishingQueue(self.pub.get('database_path','database/publishing_queue.db'))
+        self.processing=ProcessingQueue(self.proc.get('database_path','database/processing_queue.db'))
+        self.registry=SourceRegistry(self.source.get('database_path','database/source_registry.db'))
+        self.index=DuplicateIndex(self.queue.database_path)
+        self.analytics=PerformanceAnalytics(self.config)
+        self.token=secrets.token_urlsafe(32)
+        self.allow_control=allow_control
+        self.child=None
+        self.log=None
+        self.control_lock=threading.Lock()
+        self.message=''
+        self.preview_roots=tuple(Path(x).resolve() for x in (
+            self.config.get('pipeline',{}).get('paths',{}).get('clips','output/clips'),
+            self.proc.get('workspace_directory','data/processing'),
+            self.pub.get('storage_directory','output/publishing_store')))
+
+    def get_clip(self, queue_id):
+        c=self.queue.get_clip(queue_id)
+        if c is None or c['channel_id']!=self.channel: raise ValueError('Clip not found')
+        return c
+
+    def preview(self, queue_id):
+        c=self.get_clip(queue_id)
+        candidate=Path(c['video_path']).resolve()
+        if not candidate.is_file():
+            candidate=(Path(self.pub.get('storage_directory','output/publishing_store'))/(c['video_hash']+candidate.suffix.lower())).resolve()
+        if (not candidate.is_file() or candidate.suffix.lower()!='.mp4'
+                or not any(candidate.is_relative_to(root) for root in self.preview_roots)):
+            raise ValueError('Preview unavailable')
+        return candidate
+
+    def snapshot(self):
+        clips=[c for c in self.queue.get_clips() if c['channel_id']==self.channel]
+        ids={c['id'] for c in clips}
+        duplicate_info={r['queue_id']:r for r in self.index.list() if r['queue_id'] in ids}
+        state=OrchestratorState.read(self.orch.get('state_file','database/orchestrator_state.json')) or {}
+        with self.control_lock:
+            self._cleanup_exited()
+            owned_running=bool(self.child and self.child.poll() is None)
+        return {
+            'channel':self.channel,'source_counts':self.registry.stats(),
+            'processing_counts':self.processing.stats(),
+            'publishing_counts':dict(Counter(c['status'] for c in clips)),
+            'jobs':[{k:j.get(k) for k in ('id','title','status','attempts','max_attempts','metadata_verified','detector')} for j in self.processing.get_jobs(limit=100)],
+            'clips':[dict({k:c.get(k) for k in ('id','title','status','duration','category','youtube_video_id','highlight_score')},duplicate=duplicate_info.get(c['id'])) for c in reversed(clips[-100:])],
+            'analytics':[{k:r.get(k) for k in ('queue_id','title','views','likes','comments','view_delta','interaction_rate','observed_at','privacy')} for r in self.analytics.report()[:100]],
+            'recorded_orchestrator_state':state.get('status','unknown'),
+            'recorded_at':state.get('updated_at'),
+            'services':{k:v.get('status','unknown') for k,v in state.get('services',{}).items()},
+            'dashboard_owned_process_running':owned_running,
+            'disk_free_gb':round(shutil.disk_usage(self.root).free/1024**3,1),
+            'switches':{'processing':self.proc.get('enabled') is True and self.proc.get('auto_process') is True,
+                        'automatic_upload':self.pub.get('auto_upload') is True,
+                        'duplicate_review':self.config.get('duplicates',{}).get('enabled') is True},
+        }
+
+    def _cleanup_exited(self):
+        if self.child is not None and self.child.poll() is not None:
+            close_process_job(self.child)
+            self.child=None
+            if self.log: self.log.close(); self.log=None
+
+    def start(self):
+        if not self.allow_control: raise ValueError('Process controls are disabled')
+        if self.original!=self.config_path.read_bytes(): raise ValueError('Configuration changed; restart dashboard before launching')
+        if self.orch.get('enabled') is not True: raise ValueError('Orchestrator is disabled in configuration')
+        with self.control_lock:
+            self._cleanup_exited()
+            if self.child: raise ValueError('Dashboard-owned process already running')
+            lock=ApplicationLock(self.orch.get('instance_lock','database/orchestrator.lock'))
+            if not lock.acquire(): raise ValueError('Another orchestrator is running')
+            lock.release()
+            log_path=Path(self.orch.get('log_directory','logs/orchestrator'))/'dashboard_launcher.log'
+            log_path.parent.mkdir(parents=True,exist_ok=True)
+            self.log=log_path.open('a',encoding='utf-8')
+            try:
+                options={'creationflags':subprocess.CREATE_NEW_PROCESS_GROUP} if os.name=='nt' else {'start_new_session':True}
+                self.child=subprocess.Popen([sys.executable,'-u',str(self.root/'orchestrator.py'),'--config',str(self.config_path),'--continuous'],cwd=self.root,stdout=self.log,stderr=subprocess.STDOUT,**options)
+                attach_process(self.child)
+            except BaseException:
+                if self.child and self.child.poll() is None:
+                    self.child.kill(); self.child.wait(timeout=30)
+                self.child=None; self.log.close(); self.log=None
+                raise
+        return 'Orchestrator launched. Check recorded status and logs.'
+
+    def stop(self):
+        with self.control_lock:
+            self._cleanup_exited()
+            if not self.child: return 'No dashboard-owned process is running.'
+            p=self.child
+            try:
+                try:
+                    p.send_signal(signal.CTRL_BREAK_EVENT if os.name=='nt' else signal.SIGINT)
+                    p.wait(timeout=60)
+                except (OSError, subprocess.TimeoutExpired):
+                    if not close_process_job(p):
+                        if os.name=='nt':
+                            subprocess.run(['taskkill','/PID',str(p.pid),'/T','/F'],capture_output=True,timeout=30)
+                        else:
+                            try: os.killpg(p.pid,signal.SIGKILL)
+                            except ProcessLookupError: pass
+                    p.wait(timeout=30)
+            finally:
+                if p.poll() is not None: self._cleanup_exited()
+        return 'Dashboard-owned orchestrator stopped.'
+
+    def action(self, action, queue_id=None):
+        if action=='start': return self.start()
+        if action=='stop':
+            if not self.allow_control: raise ValueError('Process controls disabled')
+            return self.stop()
+        if action not in ('approve','reject','duplicate_review'): raise ValueError('Unknown action')
+        self.get_clip(queue_id)
+        with ApplicationLock(self.pub.get('worker_lock','database/publishing_worker.lock')):
+            if action=='approve': changed=self.queue.approve_clip(queue_id)
+            elif action=='reject': changed=self.queue.reject_clip(queue_id)
+            else: changed=self.index.review(queue_id)
+        return 'Action recorded.' if changed else 'No change; current state does not allow this action.'
+
+    def page(self):
+        s=self.snapshot(); e=lambda x:html.escape('—' if x is None else str(x),quote=True)
+        def form(action,label,queue_id=None):
+            hidden='' if queue_id is None else f'<input type="hidden" name="id" value="{int(queue_id)}">'
+            return f'<form method="post" action="/action"><input type="hidden" name="token" value="{e(self.token)}"><input type="hidden" name="action" value="{action}">{hidden}<button>{e(label)}</button></form>'
+        def counts(name,values):
+            return '<section><h2>'+e(name)+'</h2><div class="counts">'+''.join(f'<div><strong>{e(v)}</strong><small>{e(k.replace("_"," "))}</small></div>' for k,v in values.items())+'</div></section>'
+        jobs=''.join('<tr>'+''.join(f'<td>{e(j[k])}</td>' for k in ('id','title','status','attempts','detector','metadata_verified'))+'</tr>' for j in s['jobs'])
+        clips=[]
+        for c in s['clips']:
+            qid=c['id']; dup=c['duplicate']; matches=dup.get('matches',[]) if dup else []
+            match_label='Not indexed' if not dup else ('; '.join(f"#{m['queue_id']} ({', '.join(f'{k} {v:.2f}' for k,v in m['scores'].items())})" for m in matches) or 'No match')
+            if dup and dup['reviewed']: match_label+=' · reviewed'
+            buttons=''
+            if c['status']=='pending_review': buttons+=form('approve','Approve',qid)
+            if c['status'] in ('pending_review','approved'): buttons+=form('reject','Reject',qid)
+            if matches and not dup['reviewed']: buttons+=form('duplicate_review','Acknowledge match',qid)
+            clips.append(f'<tr><td>{qid}</td><td>{e(c["title"])}<small>{e(c["category"])} · {e(c["duration"])}s</small></td><td>{e(c["status"])}</td><td>{e(match_label)}</td><td><a href="/preview?id={qid}">Preview MP4</a></td><td>{buttons}</td></tr>')
+        metrics=''.join('<tr>'+''.join(f'<td>{e(r[k])}</td>' for k in ('queue_id','title','views','likes','comments','view_delta','interaction_rate','observed_at'))+'</tr>' for r in s['analytics'])
+        controls=(form('start','Start configured orchestrator')+form('stop','Stop dashboard-owned process')) if self.allow_control else '<small>Process controls disabled; use --allow-control to enable.</small>'
+        switches=' · '.join(f'{e(k.replace("_"," "))}: {"ON" if v else "OFF"}' for k,v in s['switches'].items())
+        services=', '.join(f'{k}: {v}' for k,v in s['services'].items())
+        return '''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ClipForge AI — Local dashboard</title><style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{font:15px system-ui,sans-serif;background:#0a101c;color:#e7edf8;margin:0;padding:24px;max-width:1500px;margin-inline:auto}header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}h1{margin:0;font-size:27px;letter-spacing:-.5px}h2{font-size:17px;color:#c4d5f5}small{color:#9fb0cc;display:block;font-size:12px;margin-top:5px}section{background:#121b2b;border:1px solid #24324b;border-radius:12px;padding:18px;margin:16px 0;overflow:auto}.counts{display:flex;flex-wrap:wrap;gap:10px}.counts div{background:#1c2940;border-radius:8px;padding:12px;min-width:105px}.counts strong{font-size:21px;color:#95d9d2}table{width:100%;border-collapse:collapse;min-width:670px}th,td{text-align:left;vertical-align:top;padding:11px;border-bottom:1px solid #2b3850}th{color:#93abc9;font-size:12px;text-transform:uppercase}a{color:#8dc8f8}form{display:inline-block;margin:2px}button,.refresh{border:1px solid #4e6a9a;border-radius:6px;background:#233a60;color:white;padding:8px 12px;cursor:pointer;text-decoration:none;display:inline-block}.note{color:#d9c39a}p{line-height:1.5}</style></head><body>'''+f'<header><div><h1>ClipForge AI</h1><small>Local dashboard · channel {e(s["channel"])}</small></div><a class="refresh" href="/">Refresh</a></header><section><h2>Automation controls</h2><p>{e(switches)}</p><p>Recorded orchestrator status: <b>{e(s["recorded_orchestrator_state"])}</b> · {e(s["recorded_at"])}<small>This is a persisted snapshot, not a live process check. Dashboard-owned process running: {e(s["dashboard_owned_process_running"])}.</small></p><p>{e(services)} · Free disk: {e(s["disk_free_gb"])} GB</p>{controls}<p class="note">{e(self.message)}</p><small>Approving or acknowledging a duplicate does not bypass source authorization, channel identity, private upload or retry safeguards.</small></section>'+counts('Source registry',s['source_counts'])+counts('Processing queue',s['processing_counts'])+counts('Publishing queue',s['publishing_counts'])+f'<section><h2>Processing jobs (up to 100)</h2><table><thead><tr><th>ID</th><th>Title</th><th>Status</th><th>Attempts</th><th>Detector</th><th>Verified</th></tr></thead><tbody>{jobs}</tbody></table></section><section><h2>Clip review (latest 100)</h2><table><thead><tr><th>ID</th><th>Title</th><th>Status</th><th>Duplicate evidence</th><th>Preview</th><th>Actions</th></tr></thead><tbody>{"".join(clips)}</tbody></table></section><section><h2>Performance snapshots</h2><small>Data API counters; interaction rate = (likes + comments) / views × 100. Private video metrics may be zero or unavailable.</small><table><thead><tr><th>ID</th><th>Title</th><th>Views</th><th>Likes</th><th>Comments</th><th>View change</th><th>Interaction %</th><th>Observed UTC</th></tr></thead><tbody>{metrics}</tbody></table></section><small>Local-only development alpha · No remote access supported</small></body></html>'
+
+
+def make_handler(app):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self,format,*args):
+            # No URL, token, or request-body logging.
+            pass
+        def allowed_host(self):
+            return self.headers.get('Host')==f'127.0.0.1:{self.server.server_port}'
+        def security_headers(self):
+            self.send_header('Cache-Control','no-store')
+            self.send_header('X-Content-Type-Options','nosniff')
+            self.send_header('X-Frame-Options','DENY')
+            self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; media-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+        def reply(self,status,body,kind='text/plain; charset=utf-8'):
+            data=body.encode('utf-8'); self.send_response(status); self.security_headers(); self.send_header('Content-Type',kind); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
+        def do_GET(self):
+            if not self.allowed_host(): return self.reply(403,'Invalid host')
+            url=urlsplit(self.path)
+            try:
+                if url.path=='/': return self.reply(200,app.page(),'text/html; charset=utf-8')
+                if url.path=='/api/status': return self.reply(200,json.dumps(app.snapshot(),ensure_ascii=False),'application/json; charset=utf-8')
+                if url.path=='/preview': return self.stream_preview(app.preview(int(parse_qs(url.query)['id'][0])))
+                return self.reply(404,'Not found')
+            except (KeyError,ValueError,FileNotFoundError): return self.reply(404,'Unavailable')
+            except (BrokenPipeError,ConnectionResetError): return
+            except Exception: return self.reply(500,'Dashboard request failed; check local configuration.')
+        def stream_preview(self,path):
+            size=path.stat().st_size; start,end=0,size-1; status=200
+            if size<1: return self.reply(404,'Empty video')
+            request_range=self.headers.get('Range')
+            if request_range:
+                match=re.fullmatch(r'bytes=(\d*)-(\d*)',request_range)
+                if not match or not any(match.groups()): return self.reply(416,'Invalid byte range')
+                a,b=match.groups()
+                if not a: start=max(0,size-int(b))
+                else: start=int(a); end=min(size-1,int(b)) if b else size-1
+                if start>=size or start>end: return self.reply(416,'Invalid byte range')
+                status=206
+            with path.open('rb') as f:
+                self.send_response(status); self.security_headers(); self.send_header('Content-Type','video/mp4'); self.send_header('Accept-Ranges','bytes'); self.send_header('Content-Length',str(end-start+1))
+                if status==206: self.send_header('Content-Range',f'bytes {start}-{end}/{size}')
+                self.end_headers(); f.seek(start); remaining=end-start+1
+                while remaining:
+                    data=f.read(min(256*1024,remaining))
+                    if not data: break
+                    self.wfile.write(data); remaining-=len(data)
+        def do_POST(self):
+            if not self.allowed_host() or self.path!='/action': return self.reply(403,'Forbidden')
+            origin=self.headers.get('Origin')
+            if origin is not None and origin!=f'http://127.0.0.1:{self.server.server_port}': return self.reply(403,'Origin rejected')
+            if self.headers.get('Content-Type','').split(';')[0]!='application/x-www-form-urlencoded': return self.reply(415,'Unsupported form')
+            try:
+                length=int(self.headers.get('Content-Length','0'))
+                if not 0<length<=8192: return self.reply(400,'Invalid body')
+                form=parse_qs(self.rfile.read(length).decode('utf-8'),max_num_fields=8)
+                if not hmac.compare_digest(form.get('token',[''])[0],app.token): return self.reply(403,'Invalid confirmation token')
+                action=form.get('action',[''])[0]; qid=int(form['id'][0]) if 'id' in form else None
+                app.message=app.action(action,qid)
+            except (ValueError,RuntimeError): app.message='Action refused: invalid state, unavailable item, or active worker lock.'
+            except Exception: app.message='Action failed; consult local logs.'
+            self.send_response(303); self.security_headers(); self.send_header('Location','/'); self.end_headers()
+    return Handler
+
+
+def serve(root,config_path,port=8765,allow_control=False):
+    app=Dashboard(root,config_path,allow_control)
+    server=ThreadingHTTPServer(('127.0.0.1',port),make_handler(app))
+    print(f'ClipForge dashboard: http://127.0.0.1:{server.server_port}/',flush=True)
+    try: server.serve_forever()
+    except KeyboardInterrupt: pass
+    finally:
+        server.server_close()
+        app.stop()
