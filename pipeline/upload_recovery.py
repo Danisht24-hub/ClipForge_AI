@@ -144,6 +144,8 @@ class UploadRecoveryManager:
                 connection.execute("ALTER TABLE upload_recovery ADD COLUMN publish_at TEXT")
             if "schedule_confirmed" not in columns:
                 connection.execute("ALTER TABLE upload_recovery ADD COLUMN schedule_confirmed INTEGER NOT NULL DEFAULT 0")
+            if "visibility_hold" not in columns:
+                connection.execute("ALTER TABLE upload_recovery ADD COLUMN visibility_hold INTEGER NOT NULL DEFAULT 0")
 
             connection.execute(
                 """
@@ -603,7 +605,8 @@ class UploadRecoveryManager:
     def mark_completed(
         self,
         queue_id,
-        youtube_video_id
+        youtube_video_id,
+        observed_privacy=None
     ):
 
         if not youtube_video_id:
@@ -663,6 +666,11 @@ class UploadRecoveryManager:
             if cursor.rowcount != 1:
 
                 return False
+
+            # Commit the safety hold in the same transaction as the remote ID;
+            # an orchestrator restart must not erase an unexpected visibility result.
+            if observed_privacy is not None:
+                connection.execute("UPDATE upload_recovery SET visibility_hold=CASE WHEN privacy_status=? THEN 0 ELSE 1 END WHERE queue_id=?",(observed_privacy,queue_id))
 
             queue_cursor = connection.execute(
                 """

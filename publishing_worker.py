@@ -1,4 +1,5 @@
 import argparse
+from pathlib import Path
 import yaml
 
 from pipeline.publishing_worker import PublishingWorker
@@ -45,6 +46,7 @@ def main():
     print("[INFO] Initializing publishing worker")
 
     worker = PublishingWorker(config)
+    worker.live_config_path=Path("config.yaml").resolve()
 
     if args.execute:
 

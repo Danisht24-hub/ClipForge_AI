@@ -55,7 +55,12 @@ class CreativeVideoEditor(VideoEditor):
         layout_filter=layout_for(mode,w,h,facecam,self.creative.get('split',.35)) or layout_filter
         command=super().build_command(video_path,start,duration,subtitle_path,output_path,encoder,layout_filter)
         if not self.creative.get('captions',True):
-            i=command.index('-filter_complex')+1; command[i]=command[i].split(';[vertical]ass=')[0]; command[command.index('-map')+1]='[vertical]'
+            i=command.index('-filter_complex')+1
+            graph=command[i].split(';[vertical]ass=',1)
+            if self.config.get('_inline_watermark') and ';[1:v]' in graph[1]:
+                command[i]=graph[0]+';[1:v]'+graph[1].split(';[1:v]',1)[1].replace('[final][wm]','[vertical][wm]')
+            else:
+                command[i]=graph[0]; command[command.index('-map')+1]='[vertical]'
         return command
     def render_clip(self,video_path,transcript,highlight,output_directory):
         result=super().render_clip(video_path,transcript,highlight,output_directory)
@@ -77,10 +82,10 @@ class CreativeVideoEditor(VideoEditor):
         return result
 
 def probe_duration(path):
-    return float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',str(path)],text=True).strip())
+    return float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',str(path)],text=True,timeout=30).strip())
 
 def has_audio(path):
-    return bool(subprocess.check_output(['ffprobe','-v','error','-select_streams','a:0','-show_entries','stream=index','-of','csv=p=0',str(path)],text=True).strip())
+    return bool(subprocess.check_output(['ffprobe','-v','error','-select_streams','a:0','-show_entries','stream=index','-of','csv=p=0',str(path)],text=True,timeout=30).strip())
 
 def finish(path,out,settings,video):
     """Mix licensed music and append a supplied branded MP4; normalize streams."""

@@ -59,7 +59,11 @@ def main():
     sub.add_parser('doctor'); sub.add_parser('configure'); sub.add_parser('status')
     run=sub.add_parser('run'); run.add_argument('--execute',action='store_true')
     dash=sub.add_parser('dashboard'); dash.add_argument('--port',type=int,default=8765); dash.add_argument('--allow-control',action='store_true')
+    master=sub.add_parser('master'); master.add_argument('--port',type=int,default=8772); master.add_argument('--autostart',action='store_true')
     a=p.parse_args(); config=Path(a.config).resolve(); os.chdir(ROOT)
+    if a.mode=='master':
+        from pipeline.master_dashboard import serve
+        serve(ROOT,a.port,a.autostart); return 0
     if a.mode=='configure': configure(config); return 0
     if a.mode=='doctor': return doctor(config)
     if a.mode=='status':

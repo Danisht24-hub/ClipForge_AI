@@ -99,3 +99,12 @@ sources.yaml
 /ClipForge_stabilization_patch*.zip
 
 ClipForge_Final_Audit.json
+
+*.bak
+regression_v14.log
+/config.archived.yaml
+/config.deleting.yaml
+
+# Local operational reports and channel branding
+/automation_storage_audit*.json
+/assets/cliprush_watermark.png

@@ -35,6 +35,9 @@ class HighlightDetectorV3(HighlightDetectorV2):
             # Bound frame count for long-form videos.
             settings=dict(self.visual_config)
             settings['sample_interval']=max(.5,float(settings.get('sample_interval',1)),float(transcript['duration'])/1000)
+            # For sparse long-form sampling, avoid decoding every intervening frame.
+            # Keep explicit configuration and existing dense sampling behavior.
+            settings.setdefault('sparse_seek',settings['sample_interval']>=4)
             try:
                 cache=settings.pop('_creator_cache',None)
                 if cache:

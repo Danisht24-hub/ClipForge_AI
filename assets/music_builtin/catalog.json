@@ -1,0 +1,56 @@
+[
+  {
+    "file": "cf_original_quiet_orbit.mp3",
+    "title": "Quiet Orbit",
+    "mood": "calm",
+    "bpm": 76,
+    "origin": "Original procedural synthesis; no external recordings or samples",
+    "permission": "May use, edit and publish in your videos, including monetized videos; no attribution required for this bundled audio",
+    "sha256": "b81da9149bc871b9ed10bfeb6484c05328522d8643e0a19e0187b89ad64159f6"
+  },
+  {
+    "file": "cf_original_soft_focus.mp3",
+    "title": "Soft Focus",
+    "mood": "calm",
+    "bpm": 84,
+    "origin": "Original procedural synthesis; no external recordings or samples",
+    "permission": "May use, edit and publish in your videos, including monetized videos; no attribution required for this bundled audio",
+    "sha256": "a33937ec80d90101ff8bd7c7c87c560779de36b91807ef522724f969d05af949"
+  },
+  {
+    "file": "cf_original_neon_stride.mp3",
+    "title": "Neon Stride",
+    "mood": "energy",
+    "bpm": 116,
+    "origin": "Original procedural synthesis; no external recordings or samples",
+    "permission": "May use, edit and publish in your videos, including monetized videos; no attribution required for this bundled audio",
+    "sha256": "197a30af7f1f9eb1c2d975e722543ea8d48457ed79ff29f622809b9caef8bf5a"
+  },
+  {
+    "file": "cf_original_pixel_pulse.mp3",
+    "title": "Pixel Pulse",
+    "mood": "energy",
+    "bpm": 124,
+    "origin": "Original procedural synthesis; no external recordings or samples",
+    "permission": "May use, edit and publish in your videos, including monetized videos; no attribution required for this bundled audio",
+    "sha256": "610a50d492001096f9b0dab4ef8216c4b3132d9099a8e2ccea7aeb1d524de42e"
+  },
+  {
+    "file": "cf_original_open_horizon.mp3",
+    "title": "Open Horizon",
+    "mood": "uplift",
+    "bpm": 96,
+    "origin": "Original procedural synthesis; no external recordings or samples",
+    "permission": "May use, edit and publish in your videos, including monetized videos; no attribution required for this bundled audio",
+    "sha256": "cc0e4d33e91f79e6a7eb5a239762172adf4b3335ff9bb537ca20ebfb034e852a"
+  },
+  {
+    "file": "cf_original_daybreak.mp3",
+    "title": "Daybreak",
+    "mood": "uplift",
+    "bpm": 100,
+    "origin": "Original procedural synthesis; no external recordings or samples",
+    "permission": "May use, edit and publish in your videos, including monetized videos; no attribution required for this bundled audio",
+    "sha256": "3e6d1d2c1dc868e25c9000684ddb176efc7bdc5b6907f1a980612ab11b972dc5"
+  }
+]

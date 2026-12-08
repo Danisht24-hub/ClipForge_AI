@@ -25,6 +25,50 @@ def settings(config):
                 protect=p.get('protect') is True, publish_times=sorted(times),backlog_days=days,min_free_gb=free,max_media_gb=cap)
 
 
+def scheduled_upload_limits(config):
+    """Independent transport budget, with backward-compatible defaults."""
+    p=config.get('lifecycle',{}); pub=config.get('publishing',{})
+    count=float(p.get('scheduled_uploads_per_day',pub.get('max_uploads_per_day',3)))
+    minutes=float(p.get('scheduled_upload_interval_minutes',float(pub.get('upload_interval_hours',4))*60))
+    if not math.isfinite(count) or not count.is_integer() or not 1<=count<=20:
+        raise ValueError('Scheduled upload limit must be 1–20 per rolling 24 hours.')
+    if not math.isfinite(minutes) or not 1<=minutes<=10080:
+        raise ValueError('Scheduled upload interval must be 1–10080 minutes.')
+    return int(count), minutes
+
+
+def upload_budget(history, count, minutes, now=None):
+    """A rolling 24-hour transport budget, independent of release timestamps."""
+    now=now or datetime.now(timezone.utc)
+    history=sorted(history,reverse=True)
+    if sum(t>=now-timedelta(hours=24) for t in history)>=count:
+        return False, 'Daily upload limit reached'
+    if history:
+        remaining=timedelta(minutes=minutes)-(now-history[0])
+        if remaining>timedelta(0):
+            return False, f'Upload cooldown active. Remaining: {remaining}'
+    return True, 'Upload allowed'
+
+
+def backlog_status(config, rows, channel, now=None):
+    """Local reservation coverage; not a live YouTube visibility check."""
+    now=now or datetime.now(timezone.utc); p=settings(config)
+    local=now.astimezone(IST)
+    wanted=set()
+    for i in range(p['backlog_days']):
+        day=local.date()+timedelta(days=i)
+        for t in p['publish_times']:
+            h,m=map(int,t.split(':'))
+            dt=datetime(day.year,day.month,day.day,h,m,tzinfo=IST).astimezone(timezone.utc)
+            if dt>now+timedelta(minutes=15): wanted.add(dt)
+    relevant=[r for r in rows if r.get('destination_channel_id')==channel and r.get('publish_at')]
+    reserved={utc(r['publish_at']) for r in relevant}
+    confirmed={utc(r['publish_at']) for r in relevant if r.get('state')=='completed' and r.get('schedule_confirmed')}
+    return dict(target=len(wanted),reserved=len(wanted&reserved),confirmed=len(wanted&confirmed),
+                open=len(wanted-reserved),unconfirmed=len((wanted&reserved)-confirmed),
+                missed_unconfirmed=sum(utc(r['publish_at'])<=now and not (r.get('state')=='completed' and r.get('schedule_confirmed')) for r in relevant))
+
+
 def schedule_enabled(config):
     if not settings(config)['schedule']: return False
     # Emergency stop / review mode must not create schedules.
@@ -51,7 +95,7 @@ def choose_slot(config, recovery, channel, now=None):
     rows=[r for r in recovery.get_states() if r.get('destination_channel_id')==channel]
     occupied={utc(r['publish_at']) for r in rows if r.get('publish_at')}
     direct_days=[utc(r['completed_at']).astimezone(IST).date() for r in rows if not r.get('publish_at') and r.get('privacy_status')=='public' and r.get('completed_at')]
-    day_limit=min(len(p['publish_times']),int(config.get('publishing',{}).get('max_uploads_per_day',3)))
+    day_limit=len(p['publish_times'])  # release slots are independent of upload throughput
     local=now.astimezone(IST)
     for i in range(p['backlog_days']):
         day=local.date()+timedelta(days=i)
@@ -70,7 +114,7 @@ def roots(config):
 
 
 def walk_files(root):
-    if not root.is_dir() or root.is_symlink(): return
+    if not root.is_dir() or root.is_symlink() or is_junction(root): return
     for directory, dirs, files in os.walk(root, followlinks=False):
         dirs[:]=[d for d in dirs if not (Path(directory)/d).is_symlink() and not is_junction(Path(directory)/d)]
         for name in files:
@@ -87,18 +131,43 @@ def is_junction(path):
     except OSError: return True
 
 
-def storage_stats(config):
+def is_media(path):
+    name=Path(path).name.lower()
+    return Path(path).suffix.lower() in MEDIA or bool(re.search(r'\.part(?:-frag\d+)?(?:\.part)?$',name))
+
+
+def media_usage(directories):
+    """Count distinct physical files (including checkpoint hardlinks) once."""
     seen=set(); total=0; free=[]
-    for root in roots(config):
+    for root in directories:
+        root=Path(root)
         parent=root
         while not parent.exists() and parent!=parent.parent: parent=parent.parent
         free.append(shutil.disk_usage(parent).free)
         for p in walk_files(root):
-            if p.suffix.lower() not in MEDIA or p in seen: continue
-            seen.add(p)
-            try: total+=p.stat().st_size
+            if not is_media(p): continue
+            try:
+                st=p.stat()
+                key=(st.st_dev,st.st_ino) if st.st_ino else str(p.absolute())
+                if key in seen: continue
+                seen.add(key); total+=st.st_size
             except OSError: continue
-    return dict(media_bytes=total,free_bytes=min(free),media_gb=round(total/GIB,2),free_gb=round(min(free)/GIB,2))
+    return dict(media_bytes=total,free_bytes=min(free) if free else 0,media_gb=round(total/GIB,2),free_gb=round(min(free)/GIB,2) if free else 0)
+
+
+def storage_stats(config):
+    return media_usage(roots(config))
+
+
+def shared_storage_stats(config):
+    import yaml
+    root=Path(__file__).resolve().parents[1]
+    shared_roots=set(roots(config))
+    from pipeline.channel_lifecycle import configurations
+    for path in configurations(root).values():
+        if path.is_file():
+            shared_roots.update(roots(yaml.safe_load(path.read_text(encoding='utf-8-sig'))))
+    return media_usage(shared_roots)
 
 
 def admission(config):
@@ -107,6 +176,13 @@ def admission(config):
     s=storage_stats(config)
     if s['free_bytes']<p['min_free_gb']*GIB: return False,'Minimum free disk space reached'
     if s['media_bytes']>=p['max_media_gb']*GIB: return False,'Media storage budget reached'
+    opts=config.get('editing_v12',{})
+    if opts.get('enabled') is True:
+        cap=float(opts.get('shared_media_gb',30))
+        if not math.isfinite(cap) or not 1<=cap<=1000: return False,'Invalid shared media budget'
+        try: shared=shared_storage_stats(config)
+        except Exception: return False,'Cannot validate shared profile storage settings'
+        if shared['media_bytes']>=cap*GIB: return False,'Shared multi-channel media storage budget reached'
     return True,''
 
 
@@ -133,18 +209,68 @@ def confirmed_remote(item, row, now=None, processed=True):
     return s.get('privacyStatus')==requested or (requested=='private' and s.get('privacyStatus')=='public')
 
 
+def inspect_future_schedules(api, recovery, channel, now=None):
+    """Read-only remote check of known future completed uploads. Never re-upload.
+    A missing or changed remote reservation requires review in YouTube Studio.
+    """
+    now=now or datetime.now(timezone.utc)
+    rows=[r for r in recovery.get_states('completed') if r.get('destination_channel_id')==channel and r.get('publish_at') and utc(r['publish_at'])>now]
+    matched=[]; mismatched=[]
+    for i in range(0,len(rows),50):
+        batch=rows[i:i+50]
+        ids=[r['youtube_video_id'] for r in batch if r.get('youtube_video_id')]
+        items={}
+        if ids:
+            remote=api.videos().list(part='snippet,status',id=','.join(ids)).execute()
+            items={v['id']:v for v in remote.get('items',[])}
+        for row in batch:
+            target=matched if confirmed_remote(items.get(row.get('youtube_video_id'),{}),row,now,processed=False) else mismatched
+            target.append(row['queue_id'])
+    return dict(matched=matched,mismatched=mismatched)
+
+
 def confirm_schedules(api,recovery,channel):
     """Check unresolved completed reservations before another scheduled upload."""
     rows=[r for r in recovery.get_states('completed') if r.get('publish_at') and not r.get('schedule_confirmed') and r.get('destination_channel_id')==channel]
+    all_confirmed=True
     for i in range(0,len(rows),50):
         batch=rows[i:i+50]
-        remote=api.videos().list(part='snippet,status',id=','.join(r['youtube_video_id'] for r in batch)).execute()
+        ids=[r['youtube_video_id'] for r in batch if r.get('youtube_video_id')]
+        remote=api.videos().list(part='snippet,status',id=','.join(ids)).execute() if ids else {'items':[]}
         items={v['id']:v for v in remote.get('items',[])}
         for row in batch:
-            if not confirmed_remote(items.get(row['youtube_video_id'],{}),row,processed=False): return False
+            if not confirmed_remote(items.get(row.get('youtube_video_id'),{}),row,processed=False):
+                all_confirmed=False
+                continue
             with recovery.connect() as c:
                 c.execute('UPDATE upload_recovery SET schedule_confirmed=1 WHERE queue_id=? AND state="completed"',(row['queue_id'],))
-    return True
+    return all_confirmed
+
+
+def verify_visibility_holds(api, recovery, channel, now=None):
+    """Clear a new-upload visibility stop only on exact, live remote confirmation.
+
+    Unknown or changed remote state retains the hold and the original reservation.
+    Never mutate YouTube or open a replacement upload session.
+    """
+    rows=[r for r in recovery.get_states('completed') if r.get('visibility_hold') and r.get('destination_channel_id')==channel]
+    if not rows: return True
+    now=now or datetime.now(timezone.utc)
+    clear=[]
+    for i in range(0,len(rows),50):
+        batch=rows[i:i+50]
+        ids=[r['youtube_video_id'] for r in batch if r.get('youtube_video_id')]
+        data=api.videos().list(part='snippet,status',id=','.join(ids)).execute() if ids else {'items':[]}
+        items={v['id']:v for v in data.get('items',[])}
+        for row in batch:
+            item=items.get(row.get('youtube_video_id'),{})
+            if not confirmed_remote(item,row,now,processed=False): continue
+            if not row.get('publish_at') and item['status'].get('privacyStatus')!=row.get('privacy_status','private'): continue
+            clear.append((row['queue_id'],row['youtube_video_id']))
+    with recovery.connect() as con:
+        for qid,vid in clear:
+            con.execute("UPDATE upload_recovery SET visibility_hold=0 WHERE queue_id=? AND youtube_video_id=? AND state='completed'",(qid,vid))
+    return len(clear)==len(rows)
 
 
 class Cleanup:
@@ -166,11 +292,13 @@ class Cleanup:
         out=[]
         for row in self.recovery.get_states('completed'):
             clip=clips.get(row['queue_id'])
-            if not clip or row['queue_id'] in done or row.get('destination_channel_id')!=cid or not row.get('youtube_video_id') or row['youtube_video_id']!=clip.get('youtube_video_id') or row.get('video_hash')!=clip['video_hash']: continue
+            if not clip or row.get('visibility_hold') or row['queue_id'] in done or row.get('destination_channel_id')!=cid or not row.get('youtube_video_id') or row['youtube_video_id']!=clip.get('youtube_video_id') or row.get('video_hash')!=clip['video_hash']: continue
             path=Path(clip['video_path']).absolute()
-            if path.resolve()!=path or not path.is_relative_to(self.workspace) or len(path.relative_to(self.workspace).parts)<4: continue
+            if path.resolve()!=path or not path.is_relative_to(self.workspace): continue
             parts=path.relative_to(self.workspace).parts
-            if not re.fullmatch(r'job_\d+',parts[0]) or not parts[1].startswith('attempt_') or parts[2]!='clips': continue
+            normal=len(parts)>=4 and re.fullmatch(r'job_\d+',parts[0]) and parts[1].startswith('attempt_') and parts[2]=='clips'
+            replacement=len(parts)==4 and parts[0]=='regenerated' and re.fullmatch(r'q\d+-[a-f0-9]{10}',parts[1]) and parts[2]=='clips'
+            if not (normal or replacement): continue
             out.append((clip,row))
         return out
 
@@ -205,7 +333,12 @@ class Cleanup:
                 candidate=original if scoped_file(original,self.workspace) else archived
                 if candidate.is_file():
                     if not scoped_file(candidate,self.workspace if candidate==original else self.archive): continue
-                    index.inspect(dict(clip,video_path=str(candidate)))
+                    try:
+                        if not index.has_fingerprint(clip):
+                            index.inspect(dict(clip,video_path=str(candidate)))
+                    except (OSError,ValueError,RuntimeError,KeyError):
+                        # Independent clips must not be blocked by a bad legacy fingerprint.
+                        continue
                 elif not index.has_fingerprint(clip): continue
                 if not index.has_fingerprint(clip): continue
                 all_clips=self.queue.get_clips(); states=self.recovery.get_states()
@@ -235,21 +368,55 @@ class Cleanup:
         p=Path(clip['video_path']).absolute()
         if not p.is_relative_to(self.workspace): return None
         parts=p.relative_to(self.workspace).parts
-        if len(parts)<4 or not re.fullmatch(r'job_\d+',parts[0]) or not parts[1].startswith('attempt_') or parts[2]!='clips': return None
         q=ProcessingQueue(self.config.get('processing',{}).get('database_path','database/processing_queue.db'))
-        job=q.get_job(int(parts[0][4:]))
+        replacement=len(parts)==4 and parts[0]=='regenerated' and re.fullmatch(r'q\d+-[a-f0-9]{10}',parts[1]) and parts[2]=='clips'
+        if replacement:
+            old=self.queue.get_clip(int(parts[1].split('-')[0][1:]))
+            if not old: return None
+            op=Path(old['video_path']).absolute()
+            if not op.is_relative_to(self.workspace): return None
+            orig=op.relative_to(self.workspace).parts
+            if len(orig)<4 or not re.fullmatch(r'job_\d+',orig[0]) or not orig[1].startswith('attempt_') or orig[2]!='clips': return None
+            job=q.get_job(int(orig[0][4:]))
+            work=self.workspace/orig[0]/orig[1]
+        else:
+            if len(parts)<4 or not re.fullmatch(r'job_\d+',parts[0]) or not parts[1].startswith('attempt_') or parts[2]!='clips': return None
+            job=q.get_job(int(parts[0][4:]))
+            work=self.workspace/parts[0]/parts[1]
         if not job or job['status']!='completed': return None
-        result=job.get('result') or {}; work=self.workspace/parts[0]/parts[1]
+        result=job.get('result') or {}
         if Path(result.get('workspace','')).absolute()!=work: return None
         with q._connect() as c:
             try: handoff=c.execute('SELECT status FROM publishing_handoffs WHERE job_id=?',(job['id'],)).fetchone()
             except Exception: return None
         if not handoff or handoff[0]!='completed': return None
         report=result.get('report') or {}
-        if not any(Path(x.get('video','')).absolute()==p for x in report.get('clips',[])): return None
+        if replacement:
+            from pipeline.replacement_provenance import resolve_replacement
+            # This verifies the old/new hashes and the exact report, not the title.
+            if not resolve_replacement(self.config,clip,job,report):
+                # A cleanup journal entry is written only after remote identity,
+                # replacement provenance and fingerprint checks. If a crash
+                # followed the first unlink, allow the same exact row to finish.
+                if p.exists(): return None
+                with self.queue.connect() as c:
+                    recorded=c.execute('SELECT 1 FROM media_cleanup WHERE queue_id=?',(clip['id'],)).fetchone()
+                if not recorded: return None
+                from pipeline.duplicate_intelligence import DuplicateIndex
+                if not DuplicateIndex(self.queue.database_path).has_fingerprint(clip): return None
+        elif not any(Path(x.get('video','')).absolute()==p for x in report.get('clips',[])): return None
         return work,report
 
     def cleanup_workspace(self,clip):
+        from pipeline.application_lock import ApplicationLock
+        lock=ApplicationLock(Path(__file__).resolve().parents[1]/'data'/'shared_processing.lock')
+        if not lock.acquire(): return
+        try:
+            return self._cleanup_workspace_locked(clip)
+        finally:
+            lock.release()
+
+    def _cleanup_workspace_locked(self,clip):
         completed=self.completed_workspace(clip)
         if not completed: return
         work,report=completed
@@ -259,9 +426,12 @@ class Cleanup:
             clean={r[0] for r in c.execute('SELECT q.video_path FROM publishing_queue q JOIN media_cleanup m ON m.queue_id=q.id WHERE m.video_removed=1 AND m.archive_removed=1')}
         expected={Path(x['video']).absolute() for x in report.get('clips',[])}
         if not expected or not expected.issubset({Path(x).absolute() for x in clean}): return
-        if any(Path(c['video_path']).absolute().is_relative_to(work) and c['status'] not in ('uploaded','published') for c in self.queue.get_clips()): return
-        for sub in ('raw','audio'):
-            for path in walk_files(work/sub):
-                if path.suffix.lower() in MEDIA and scoped_file(path,work):
-                    try: path.unlink()
-                    except OSError: pass
+        if any((Path(c['video_path']).absolute().is_relative_to(work) or c.get('source_url')==clip.get('source_url')) and c['status'] not in ('uploaded','published') for c in self.queue.get_clips()): return
+        # Retain explicit queue/recovery references even if placed in raw/audio.
+        protected={Path(c['video_path']).absolute() for c in self.queue.get_clips()}
+        protected.update(Path(r['stored_path']).absolute() for r in self.recovery.get_states() if r.get('stored_path'))
+        from pipeline.media_retention import _remove_media
+        count, freed=_remove_media(work,('raw','audio'),protected,cleaner=self)
+        if count:
+            import logging
+            logging.getLogger(__name__).info('Settled source cleanup: %s files; reclaimed at least %.2f MiB',count,freed/1024**2)

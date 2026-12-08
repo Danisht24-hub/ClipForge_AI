@@ -1,0 +1,18 @@
+# Linux host only; loopback dashboard via SSH tunnel. Persistent project data.
+services:
+  clipforge:
+    build:
+      context: ..
+      dockerfile: deployment/Dockerfile
+    network_mode: host
+    user: "${CLIPFORGE_UID:-1000}:${CLIPFORGE_GID:-1000}"
+    environment:
+      HOME: /app/data/cloud-home
+      OMP_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "2"
+    volumes:
+      - ..:/app
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 180s
+    command: ["python", "clipforge.py", "master", "--port", "8772", "--autostart"]

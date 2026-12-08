@@ -16,7 +16,7 @@ def create_profile(root, name, channel, template, max_per_day=3, interval_hours=
         raise ValueError('Invalid upload limits')
     location=root/'data'/'profiles'/name
     output=location/'config.yaml'
-    candidates=[root/'config.yaml', *location.parent.glob('*/config.yaml')]
+    candidates=[root/n for n in ('config.yaml','config.archived.yaml','config.deleting.yaml')]+[p for n in ('config.yaml','config.archived.yaml','config.deleting.yaml') for p in location.parent.glob('*/'+n)]
     for candidate in candidates:
         if candidate.is_file():
             other=yaml.safe_load(candidate.read_text(encoding='utf-8')) or {}
@@ -35,6 +35,14 @@ def create_profile(root, name, channel, template, max_per_day=3, interval_hours=
         for key in ('raw','audio','transcripts','highlights','clips','subtitles','metadata'):
             settings[key]=path(key)
     config['duplicates']={'enabled':True}
+    config.setdefault('editing_v12',{}).update(enabled=True,pause_uploads=True)
+    config.setdefault('editing_v12',{}).setdefault('niche','mixed')
+    config['automation_policy']={'enabled':False,'mode':'review','min_duration':30,'max_duration':60}
+    config.setdefault('lifecycle',{}).update(schedule=False,schedule_channel=None,cleanup=False,protect=True)
+    config.setdefault('analytics',{})['enabled']=False
+    config['orchestrator']['services']['analytics']=False
+    config.setdefault('pipeline',{})['version']='1.2.0-alpha'
+    config.setdefault('project',{})['version']='1.2.0-alpha'
     location.mkdir(parents=True,exist_ok=False)
     (location/'sources.yaml').write_text('version: 1\nsources: []\n',encoding='utf-8')
     output.write_text(yaml.safe_dump(config,sort_keys=False,allow_unicode=True),encoding='utf-8')

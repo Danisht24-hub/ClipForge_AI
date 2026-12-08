@@ -169,6 +169,7 @@ def main():
     worker = SourceMonitorWorker(
         config
     )
+    worker.live_config_path = Path(args.config).resolve()
 
     print("=" * 60)
 

@@ -47,7 +47,8 @@ def normalize(raw, hint=''):
         if not 10<=pos<=90: raise ValueError('Caption position must be 10–90%')
         s['caption_position']=pos
     if 'yellow subtitles' in lower or 'yellow captions' in lower: s.setdefault('caption_color','yellow')
-    if 'no music' in lower: s.pop('music',None)
+    if raw.get('music_disabled') is True or 'no music' in lower:
+        s.pop('music',None); s['music_disabled']=True
     return s
 
 def apply_settings(config,s):

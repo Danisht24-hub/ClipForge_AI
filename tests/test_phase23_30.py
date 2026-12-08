@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
 from unittest.mock import patch
+from datetime import datetime, timezone
 
 import cv2
 import numpy as np
@@ -136,9 +137,20 @@ class FakeAPI:
 
 def test_analytics(c):
     api=FakeAPI(c['youtube']['expected_channel_id']); stats=PerformanceAnalytics(c)
-    assert stats.fetch(api)=={'observed':1,'missing_or_wrong_channel':0}
-    api.views=15; assert stats.fetch(api)['observed']==1
-    row=stats.report()[0]; assert row['view_delta']==5 and row['interaction_rate']==20.0
+    # Force consecutive observations to have the same wall-clock timestamp.
+    # Windows can return identical clock values for fast calls; both must persist.
+    frozen=datetime(2026,1,1,0,0,0,tzinfo=timezone.utc)
+    with patch('pipeline.analytics.datetime') as clock:
+        clock.now.return_value=frozen
+        assert stats.fetch(api)=={'observed':1,'missing_or_wrong_channel':0}
+        api.views=15; assert stats.fetch(api)['observed']==1
+        row=stats.report()[0]; assert row['view_delta']==5 and row['interaction_rate']==20.0
+        assert stats.fetch(api)['observed']==1
+        assert stats.report()[0]['view_delta']==0
+    with stats.queue.connect() as con:
+        snapshots=con.execute('SELECT observed_at,views FROM analytics_snapshots ORDER BY id').fetchall()
+    assert [r['views'] for r in snapshots]==[10,15,15]
+    assert len({r['observed_at'] for r in snapshots})==3
     api.video_channel='wrong'; assert stats.fetch(api)['missing_or_wrong_channel']==1
     api.channel='wrong'; fails(lambda:stats.fetch(api)); assert stats.report()[0]['views']==15
     print('PASS: read-only analytics snapshots, deltas, and channel isolation')

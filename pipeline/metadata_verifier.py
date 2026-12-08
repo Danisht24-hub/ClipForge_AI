@@ -79,6 +79,9 @@ class MetadataVerifier:
                 )
 
         except Exception as error:
+            from pipeline.source_errors import authentication_required
+            if authentication_required(error):
+                raise VerificationError("Source authentication required; resolve with authorized access before manually retrying.", retryable=False) from error
 
             raise VerificationError(
                 f"Metadata retrieval failed: {error}",

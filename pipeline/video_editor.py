@@ -119,6 +119,18 @@ class VideoEditor:
             "-map", "0:a:0?"
         ]
 
+        wm = self.config.get('_inline_watermark')
+        if wm:
+            # Add the PNG as a second input and overlay on the completed frame.
+            i = command.index('-t')
+            command[i:i] = ['-i', wm['path']]
+            width = max(16, int(self.video_config.get('width',1080)*.105)//2*2)
+            margin = max(8, int(self.video_config.get('width',1080)*.035))
+            opacity = float(wm['opacity'])
+            graph = command.index('-filter_complex')+1
+            command[graph] += f';[1:v]scale={width}:-2,format=rgba,colorchannelmixer=aa={opacity}[wm];[final][wm]overlay={margin}:{margin}:eof_action=repeat[branded]'
+            command[command.index('-map')+1] = '[branded]'
+
         command.extend(
             self.encoder_arguments(encoder)
         )

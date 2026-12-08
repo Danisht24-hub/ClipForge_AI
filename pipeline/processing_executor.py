@@ -219,9 +219,11 @@ def execute_job(
 
     verify_ownership()
 
-    from pipeline.lifecycle import admission
-    allowed, reason = admission(config)
-    if not allowed: raise RuntimeError("Storage protection: "+reason)
+    from pipeline.lifecycle import admission, settings as lifecycle_settings
+    from pipeline.storage_planning import StorageDeferred, require_downstream
+    from pipeline.merge_recovery import recover_job
+    from pipeline.processing_checkpoint import atomic
+    atomic(workspace/'verified_duration.json', {'video_id':metadata.video_id,'duration':metadata.duration_seconds})
 
     ingestion_config = dict(
         config.get("ingestion", {})
@@ -231,22 +233,38 @@ def execute_job(
         workspace / "raw"
     )
 
+    ingestion_config['_managed_download'] = dict(config=config, metadata=metadata,
+        workspace=workspace, max_clips=job['max_clips'])
     ingestion = VideoIngestion(
         ingestion_config
     )
 
     print("[STAGE 1] Downloading video")
 
-    video_path, source_info = ingestion.download(
-        metadata.video_url
-    )
+    from pipeline.processing_checkpoint import restore_source,record_source,restore_transcript
+    video_path, prior, checkpoint = restore_source(workspace,metadata)
+    from pipeline.shared_source_library import donors, restore_shared_source, restore_shared_transcript
+    shared_attempts = donors(config_path, workspace, metadata)
+    if video_path is None:
+        video_path, prior, checkpoint = restore_shared_source(workspace, metadata, config, job["max_clips"], shared_attempts)
+    if video_path is None:
+        recovery = recover_job(workspace.parent, metadata.video_id, metadata,
+                               cleanup=lifecycle_settings(config)['cleanup'],config=config)
+        video_path, prior, checkpoint = restore_source(workspace,metadata)
+        if video_path is None and recovery == 'waiting':
+            raise StorageDeferred('Verified split download retained; waiting for safe merge capacity or conflicting final-file review')
+    allowed, reason = admission(config)
+    if not allowed: raise StorageDeferred(reason)
+    if video_path is None:
+        video_path, source_info = ingestion.download(metadata.video_url)
+        if source_info.get('id')!=job['video_id']:
+            raise VerificationError('Downloaded video identity mismatch.')
+        try: checkpoint=record_source(workspace,video_path,metadata)
+        except (OSError,ValueError):
+            checkpoint=None
+            print("[CHECKPOINT] Source checkpoint unavailable; current job continues",flush=True)
 
-    if source_info.get("id") != job["video_id"]:
-
-        raise VerificationError(
-            "Downloaded video identity mismatch."
-        )
-
+    require_downstream(config, metadata.duration_seconds, job['max_clips'])
     verify_ownership()
 
     source = load_current_source()
@@ -320,7 +338,17 @@ def execute_job(
             apply_settings(app.config, normalize(dict(preset,category=job["category"],max_clips=job["max_clips"])))
             selected_detector="v3"
     enforce(app.config, source.id)
-    app.version="0.9.0-alpha"
+    app.version="1.4.2-alpha"
+    app.config["_automatic_checkpoint_workspace"]=str(workspace)
+    if checkpoint and app.pipeline_config.get("reuse_transcript",True):
+        if not restore_transcript(workspace,checkpoint,app.config["transcription"],video_path.stem):
+            restore_shared_transcript(workspace, metadata, checkpoint, app.config["transcription"], video_path.stem, donors(config_path, workspace, metadata))
+    if app.config.get('editing_v12',{}).get('enabled') is True:
+        app.config['_source_context'] = dict(title=metadata.title, url=metadata.video_url, category=job['category'], source_id=source.id, verified_category=source.category)
+        app.config.setdefault('visual_analysis',{})['_creator_cache']=str(workspace/'visual_cache'/'features.json')
+        if source.category in ('podcast','interview'):
+            app.config['visual_analysis']['sparse_seek']=True
+        selected_detector='v3' 
     print("[STAGE 2] Executing ClipForge pipeline")
 
     report = app.run(
@@ -436,7 +464,13 @@ def main():
 
     except Exception as error:
 
-        traceback.print_exc()
+        from pipeline.storage_planning import StorageDeferred
+        if isinstance(error, StorageDeferred):
+            write_result(args.result, {"success":False,"error":"Storage protection: "+str(error),"storage_deferred":True})
+            return 1
+        from pipeline.source_errors import authentication_required
+        auth_required=authentication_required(error)
+        if not auth_required: traceback.print_exc()
 
         write_result(
 
@@ -444,8 +478,8 @@ def main():
 
             {
                 "success": False,
-                "error": str(error),
-                "retryable": True
+                "error": "Source authentication required; resolve with authorized access before manually retrying." if auth_required else str(error),
+                "retryable": not auth_required
             }
         )
 

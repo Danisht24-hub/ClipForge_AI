@@ -6,6 +6,8 @@ from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 
+from pipeline.oauth_errors import AuthFailure, refresh_state
+
 
 class YouTubeAuth:
 
@@ -59,10 +61,14 @@ class YouTubeAuth:
 
             print("[AUTH] Loading existing credentials")
 
-            credentials = Credentials.from_authorized_user_file(
-                str(self.token_path),
-                self.SCOPES
-            )
+            try:
+                credentials = Credentials.from_authorized_user_file(
+                    str(self.token_path), self.SCOPES
+                )
+            except (ValueError, TypeError, KeyError):
+                if not interactive:
+                    raise AuthFailure('reconnect_required') from None
+                credentials = None
 
         if (
             credentials
@@ -78,26 +84,24 @@ class YouTubeAuth:
 
                 self.save_credentials(credentials)
 
-            except RefreshError:
-
-                print("[AUTH] Token refresh failed")
-
+            except RefreshError as error:
+                state = refresh_state(error)
+                print("[AUTH] Token refresh failed: " + state)
+                # Only explicit interactive consent can replace an invalid grant.
+                # Do not open consent on network, quota, or client configuration failures.
+                if not interactive or state != 'reconnect_required':
+                    raise AuthFailure(state) from None
                 credentials = None
 
         if not credentials or not credentials.valid:
 
             if not interactive:
 
-                raise RuntimeError(
-                    "YouTube authorization required. "
-                    "Run test_youtube_auth.py first."
-                )
+                raise AuthFailure('reconnect_required' if self.token_path.is_file() else 'not_connected')
 
             if not self.client_secrets.is_file():
 
-                raise FileNotFoundError(
-                    self.client_secrets
-                )
+                raise AuthFailure('oauth_config_error')
 
             print("[AUTH] Starting Google OAuth login")
 
@@ -143,10 +147,7 @@ class YouTubeAuth:
 
         if not items:
 
-            raise RuntimeError(
-                "No YouTube channel found "
-                "for the authorized account"
-            )
+            raise AuthFailure('no_channel')
 
         channel = items[0]
 

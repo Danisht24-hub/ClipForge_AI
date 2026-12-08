@@ -32,7 +32,22 @@ def fingerprint(clip, samples=12):
                 frames.append(''.join('1' if v > np.median(coeff) else '0' for v in coeff))
     finally:
         cap.release()
-    if not decoded: raise ValueError("Unable to decode queued video for duplicate assessment")
+    if decoded<max(1,samples//2):
+        from pipeline.preview_media import probe
+        try: duration=float(probe(path)['format']['duration'])
+        except (ValueError,KeyError,TypeError): duration=0
+        if duration>0:
+            frames=[]; decoded=0
+            for t in np.linspace(.05*duration,.95*duration,samples):
+                try:
+                    raw=subprocess.run(['ffmpeg','-nostdin','-v','error','-ss',str(float(t)),'-threads','2','-i',str(path),'-frames:v','1','-vf','scale=32:32,format=gray','-threads','1','-f','rawvideo','-'],capture_output=True,check=True,timeout=20).stdout
+                    if len(raw)!=1024: continue
+                    decoded+=1; gray=np.frombuffer(raw,dtype=np.uint8).reshape(32,32).astype('float32')
+                    if gray.std()<3: continue
+                    coeff=cv2.dct(gray)[:8,:8].flatten()[1:]
+                    frames.append(''.join('1' if v>np.median(coeff) else '0' for v in coeff))
+                except (OSError,subprocess.SubprocessError): continue
+    if decoded<max(1,samples//2): raise ValueError('Unable to decode enough frames for duplicate assessment')
     audio = []
     try:
         proc = subprocess.run(['ffmpeg','-nostdin','-v','error','-i',str(path),'-t','120','-vn','-ac','1','-ar','8000','-f','s16le','-'],capture_output=True,timeout=45,check=True)

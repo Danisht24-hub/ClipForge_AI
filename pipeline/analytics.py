@@ -1,5 +1,5 @@
 """Read-only YouTube Data API counters, stored as historical snapshots."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pipeline.publishing_queue import PublishingQueue
 from pipeline.application_lock import ApplicationLock
 
@@ -42,17 +42,26 @@ class PerformanceAnalytics:
                 raise ValueError('Authenticated channel mismatch')
         clips=[c for c in self.queue.get_clips() if c['channel_id']==self.channel and c['status'] in ('uploaded','published') and c.get('youtube_video_id')]
         total=0; missing=0
-        now=datetime.now(timezone.utc).isoformat()
+        now=datetime.now(timezone.utc)
         for start in range(0,len(clips),50):
             group=clips[start:start+50]; ids={c['youtube_video_id']:c for c in group}
             response=youtube.videos().list(part='snippet,statistics,status',id=','.join(ids)).execute()
             seen=set()
             with self.queue.connect() as c:
+                # Serialize timestamp allocation and insertion, even if another
+                # database writer does not use the publishing worker lock.
+                c.execute('BEGIN IMMEDIATE')
                 for item in response.get('items',[]):
                     vid=item.get('id')
                     if vid not in ids or vid in seen or item.get('snippet',{}).get('channelId')!=self.expected: continue
                     stats=item.get('statistics',{}); clip=ids[vid]; seen.add(vid)
-                    c.execute('INSERT INTO analytics_snapshots(queue_id,video_id,observed_at,views,likes,comments,privacy) VALUES (?,?,?,?,?,?,?)',(clip['id'],vid,now,self.counter(stats,'viewCount'),self.counter(stats,'likeCount'),self.counter(stats,'commentCount'),item.get('status',{}).get('privacyStatus')))
+                    # Fast polls can share a clock tick. Preserve every snapshot
+                    # and its counters, allocating the next unused microsecond
+                    # for this queue item only when the timestamp collides.
+                    observed=now
+                    while c.execute('SELECT 1 FROM analytics_snapshots WHERE queue_id=? AND observed_at=?',(clip['id'],observed.isoformat())).fetchone():
+                        observed+=timedelta(microseconds=1)
+                    c.execute('INSERT INTO analytics_snapshots(queue_id,video_id,observed_at,views,likes,comments,privacy) VALUES (?,?,?,?,?,?,?)',(clip['id'],vid,observed.isoformat(),self.counter(stats,'viewCount'),self.counter(stats,'likeCount'),self.counter(stats,'commentCount'),item.get('status',{}).get('privacyStatus')))
                     total+=1
             missing+=len(ids)-len(seen)
         return {'observed':total,'missing_or_wrong_channel':missing}

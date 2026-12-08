@@ -13,7 +13,7 @@ def publication_time(value):
         return None
 
 
-def promote(config, registry, queue, source, limit=5, days=None, discovery=None, now=None):
+def promote(config, registry, queue, source, limit=5, days=None, discovery=None, now=None, include_unregistered=False):
     """Called with automation locks held. No downloads or uploads here.
 
     Revalidate candidates against fresh channel discovery, then atomically promote
@@ -57,6 +57,10 @@ def promote(config, registry, queue, source, limit=5, days=None, discovery=None,
         if not eligible:
             continue
         old = registry.get_video(v.video_id, v.platform)
+        if old is None and include_unregistered:
+            # Expanded historical scan: register only fresh, identity-checked candidates.
+            registry.register_video(source.id,v.video_id,v.video_url,platform=v.platform,title=v.title,duration_seconds=v.duration_seconds,published_at=v.published_at,status='baseline')
+            old=registry.get_video(v.video_id,v.platform)
         if not old or old['source_id'] != source.id or old['status'] != 'baseline':
             continue
         if queue.get_job_by_video(v.video_id, v.platform) is not None:

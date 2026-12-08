@@ -8,6 +8,7 @@ from googleapiclient.http import MediaFileUpload
 from googleapiclient.errors import HttpError
 
 from pipeline.youtube_auth import YouTubeAuth
+from pipeline.oauth_errors import AuthFailure
 
 
 class YouTubeUploader:
@@ -60,27 +61,21 @@ class YouTubeUploader:
 
     def connect(self):
 
-        self.youtube = self.auth.authenticate(
-            interactive=False
-        )
-
-        self.channel = self.auth.get_channel_info(
-            self.youtube
-        )
-
-        expected_channel = self.config.get(
-            "expected_channel_id"
-        )
-
-        if (
-            expected_channel
-            and expected_channel != self.channel["channel_id"]
-        ):
-
-            raise RuntimeError(
-                "Connected YouTube channel does not "
-                "match the configured channel."
-            )
+        # Do not retain a stale or wrong-channel client after a failed check.
+        old = self.youtube
+        self.youtube = self.channel = None
+        if old is not None and hasattr(old, 'close'):
+            old.close()
+        api = self.auth.authenticate(interactive=False)
+        try:
+            channel = self.auth.get_channel_info(api)
+            expected = self.config.get('expected_channel_id')
+            if expected and expected != channel['channel_id']:
+                raise AuthFailure('mismatch')
+        except Exception:
+            if hasattr(api, 'close'): api.close()
+            raise
+        self.youtube, self.channel = api, channel
 
         print(
             f"[YOUTUBE] Connected to: "
@@ -470,7 +465,8 @@ class YouTubeUploader:
 
             saved = recovery_manager.mark_completed(
                 queue_id,
-                video_id
+                video_id,
+                observed_privacy=result['privacy_status']
             )
 
             if not saved:

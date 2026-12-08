@@ -265,26 +265,13 @@ class ClipForgeOrchestrator:
             "publishing", {}
         )
 
+        # Storage maintenance is allowed while automatic uploads are paused, but
+        # only inside an enabled profile with explicit lifecycle cleanup consent.
         definitions["publishing_worker"] = {
-
             "script": "publishing_service.py",
-
-            "enabled": (
-
-                self.service_settings.get(
-                    "publishing_worker",
-                    False
-                ) is True
-
-                and publishing_settings.get(
-                    "enabled",
-                    False
-                ) is True
-
-                and publishing_settings.get(
-                    "auto_upload",
-                    False
-                ) is True
+            "enabled": publishing_settings.get('enabled') is True and (
+                (self.service_settings.get('publishing_worker') is True and publishing_settings.get('auto_upload') is True)
+                or (publishing_settings.get('auto_upload') is not True and self.config.get('lifecycle',{}).get('cleanup') is True)
             )
         }
         definitions["analytics"] = {
@@ -440,7 +427,7 @@ class ClipForgeOrchestrator:
             encoding="utf-8"
         )
 
-        options = {}
+        options = {"env": dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8:backslashreplace")}
 
         if os.name == "nt":
 

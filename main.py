@@ -468,6 +468,11 @@ class ClipForgeAI:
             force
         )
 
+        if self.config.get('_automatic_checkpoint_workspace'):
+            from pipeline.processing_checkpoint import record_transcript
+            try: record_transcript(self.config['_automatic_checkpoint_workspace'],transcript_path,self.config['transcription'])
+            except (OSError,ValueError,KeyError): print('[CHECKPOINT] Transcript checkpoint unavailable; current job continues',flush=True)
+
         timings["transcription"] = round(
             time.perf_counter() - stage_start,
             2
@@ -501,6 +506,9 @@ class ClipForgeAI:
             from pipeline.automation_policy import valid_highlight
             lo,hi=self.config["_automation_clip_range"]
             highlights=[h for h in highlights if valid_highlight(h,lo,hi)]
+            if self.config.get('editing_v12',{}).get('enabled') is True:
+                from pipeline.intelligent_editing import adjust_highlights
+                highlights=adjust_highlights(highlights,transcript,lo,hi)
 
         timings["highlight_detection"] = round(
             time.perf_counter() - stage_start,
@@ -529,16 +537,23 @@ class ClipForgeAI:
             editor_class = CreativeVideoEditor
         editor = editor_class(self.config)
 
-        results = editor.render_all(
+        if self.config.get('_automation_clip_range') and self.config.get('editing_v12',{}).get('enabled') is True:
+            from pipeline.intelligent_editing import render
+            results=[]
+            for h in highlights:
+                if h['score'] < self.config.get('quality',{}).get('min_highlight_score',.5): continue
+                results.append(render(self.config,video_path,transcript,h,output_directory))
+        else:
+            results = editor.render_all(
 
-            video_path,
+                video_path,
 
-            transcript,
+                transcript,
 
-            highlights,
+                highlights,
 
-            output_directory
-        )
+                output_directory
+            )
 
         if self.config.get("_automation_clip_range"):
             from pipeline.automation_policy import verify_media
@@ -589,13 +604,25 @@ class ClipForgeAI:
             rendered_by_rank = {clip["rank"]: clip for clip in results}
             for item in publishing_metadata:
                 item["source_url"] = source_url
+                policy=self.config.get("automation_policy",{})
+                tags=[t for t in policy.get("hashtags","").split() if t.startswith("#") and len(t)<=60]
                 if self.config.get("_automation_clip_range"):
-                    policy=self.config.get("automation_policy",{})
-                    tags=[t for t in policy.get("hashtags","").split() if t.startswith("#") and len(t)<=60]
                     item["hashtags"]=list(dict.fromkeys([*item.get("hashtags",[]),*tags]))[:30]
                     if policy.get("description"):
                         item["description"]=(item.get("description","")+"\n\n"+policy["description"])[:5000]
                 rendered = rendered_by_rank.get(item.get("rank"), {})
+                evidence=rendered.get('editing_evidence')
+                if evidence:
+                    from pipeline.intelligent_editing import contextual_title
+                    kind=evidence['decision']['classification']['category']
+                    item['category']='irl' if kind=='sports' else kind
+                    item['title']=contextual_title(self.config.get('_source_context',{}).get('title'),item.get('transcript'),kind,source_credit,metadata_config.get('max_title_length',90))
+                    item['hashtags']=list(dict.fromkeys(['#Shorts',*tags,*generator.generate_hashtags(item['category'])]))[:5]
+                    item['description']=generator.generate_description(item.get('transcript',''),item['start'],item['end'],item['hashtags'],source_credit)
+                    if source_url: item['description']+='\n\nOriginal video: '+source_url
+                    if policy.get('description'): item['description']+='\n\n'+policy['description']
+                    item['description']=item['description'][:5000]
+                    item['editing_evidence']=evidence
                 if "rendered_duration" in rendered:
                     item["source_duration"] = item["duration"]
                     item["duration"] = rendered["rendered_duration"]

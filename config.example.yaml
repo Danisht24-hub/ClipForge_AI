@@ -1,6 +1,6 @@
 project:
   name: ClipForge AI
-  version: "1.0.0-alpha"
+  version: "1.2.0-alpha"
 
 transcription:
   model: small
@@ -188,7 +188,7 @@ visual_analysis:
     motion_spikes: 0.30
 pipeline:
   name: ClipForge AI
-  version: "1.0.0-alpha"
+  version: "1.2.0-alpha"
 
   highlight_detector: v1
 
@@ -503,4 +503,19 @@ lifecycle:
   max_media_gb: 30
   publish_times: ["10:00", "14:00", "18:00"]
   backlog_days: 7
+  scheduled_uploads_per_day: 10
+  scheduled_upload_interval_minutes: 5
   schedule_channel: null
+
+# V1.2 safe editing; installer activates this only in existing local profiles.
+editing_v12:
+  enabled: false
+  pause_uploads: true
+  niche: mixed
+  shared_media_gb: 30
+  require_manual_review: false
+  allow_verified_facecam: false
+  verified_facecams: {}
+  watermark_opacity: 0.70
+  playlist_enabled: false
+  playlists: {}

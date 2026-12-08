@@ -915,6 +915,28 @@ class ProcessingQueue:
     # INTERRUPTED JOB DETECTION
     # ==========================================
 
+    def release_interrupted(self,job_id,worker_id,claim_token):
+        """Only after the owner confirms its executor terminated; no failure budget spent."""
+        with self._connect() as connection:
+            return connection.execute("""UPDATE processing_jobs SET status='pending',
+                attempts=MAX(0,attempts-1), worker_id=NULL, claim_token=NULL,
+                heartbeat_at=NULL, next_attempt_at=NULL, completed_at=NULL,
+                error_message='Paused by orderly shutdown', updated_at=?
+                WHERE id=? AND status='running' AND worker_id=? AND claim_token=?""",
+                (self._now(),job_id,worker_id,claim_token)).rowcount==1
+
+    def defer_for_storage(self, job_id, worker_id, claim_token, reason, delay_seconds=1200):
+        """Release a stopped executor without consuming a failure attempt."""
+        now=self.clock()
+        with self._connect() as c:
+            return c.execute("""UPDATE processing_jobs SET status='retry_wait',
+                attempts=MAX(0,attempts-1), worker_id=NULL, claim_token=NULL,
+                heartbeat_at=NULL, next_attempt_at=?, completed_at=NULL,
+                error_message=?, updated_at=?
+                WHERE id=? AND status='running' AND worker_id=? AND claim_token=?""",
+                ((now+timedelta(seconds=delay_seconds)).isoformat(),str(reason),now.isoformat(),
+                 job_id,worker_id,claim_token)).rowcount==1
+
     def get_stale_jobs(
         self,
         stale_after_seconds=180

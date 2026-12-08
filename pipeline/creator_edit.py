@@ -4,7 +4,7 @@ import math
 from pathlib import Path
 from pipeline.creator_jobs import read_json, scoped, MEDIA, AUDIO
 
-VERSION='0.9.0-alpha'
+VERSION='1.2.0-alpha'
 
 
 def number(value):

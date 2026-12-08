@@ -69,6 +69,10 @@ def main():
         assert not calls and worker.queue.get_clip(qid)['status'] == 'approved'
         print('PASS: unauthorized source never reaches upload')
         source['reuse_authorized'] = True; write_sources()
+        assert worker._flow_deferred(qid)
+        assert worker.process_once(execute=False) == 'idle'
+        assert not calls
+        worker._flow_holds[qid] = 0
         assert worker.process_once(execute=False) == 'dry_run'
         assert not calls
         print('PASS: dry run sends no requests')
@@ -82,7 +86,12 @@ def main():
         assert worker.process_once(execute=True) == 'authorization_blocked'
         assert len(calls) == 2
         print('PASS: authorization revocation blocks resume')
-        source['reuse_authorized'] = True; write_sources(); mode = 'complete'
+        source['reuse_authorized'] = True; write_sources()
+        assert worker._flow_deferred(qid)
+        assert worker.process_once(execute=True) == 'idle'
+        assert len(calls) == 2
+        worker._flow_holds[qid] = 0
+        mode = 'complete'
         assert worker.process_once(execute=True) == 'uploaded'
         assert calls[-1] == ('PUT','bytes */10') and len(calls) == 3
         assert worker.queue.get_clip(qid)['youtube_video_id'] == 'ABCDEFGHIJK'

@@ -47,6 +47,7 @@ class Dashboard:
         self.token=secrets.token_urlsafe(32)
         self.allow_control=allow_control
         self.child=None
+        self.launch_id=None
         self.log=None
         self.control_lock=threading.Lock()
         self.message=''
@@ -124,6 +125,8 @@ class Dashboard:
             self.log=log_path.open('a',encoding='utf-8')
             try:
                 options={'creationflags':subprocess.CREATE_NEW_PROCESS_GROUP} if os.name=='nt' else {'start_new_session':True}
+                self.launch_id=secrets.token_hex(16)
+                options['env']=dict(os.environ,CLIPFORGE_MASTER_LAUNCH=self.launch_id,PYTHONUTF8='1',PYTHONIOENCODING='utf-8:backslashreplace')
                 self.child=subprocess.Popen([sys.executable,'-u',str(self.root/'orchestrator.py'),'--config',str(self.config_path),'--continuous'],cwd=self.root,stdout=self.log,stderr=subprocess.STDOUT,**options)
                 attach_process(self.child)
             except BaseException:
@@ -155,17 +158,29 @@ class Dashboard:
         return 'Dashboard-owned orchestrator stopped.'
 
     def action(self, action, queue_id=None):
+        if action in ('start','stop') and hasattr(self,'master_control'): return self.master_control(action)
         if action=='start': return self.start()
         if action=='stop':
             if not self.allow_control: raise ValueError('Process controls disabled')
             return self.stop()
-        if action not in ('approve','reject','duplicate_review'): raise ValueError('Unknown action')
-        self.get_clip(queue_id)
+        if action not in ('approve','reject','duplicate_review','quality_review'): raise ValueError('Unknown action')
+        clip=self.get_clip(queue_id)
         with ApplicationLock(self.pub.get('worker_lock','database/publishing_worker.lock')):
-            if action=='approve': changed=self.queue.approve_clip(queue_id)
+            if action=='quality_review':
+                if not self.allow_control: raise ValueError('Controls disabled')
+                from pipeline.backlog_quality import revalidate
+                revalidate(self.config,clip,human=True)
+                changed=self.queue.approve_clip(queue_id)
+            elif action=='approve':
+                from pipeline.intelligent_editing import eligible
+                cfg=dict(self.config,editing_v12=dict(self.config.get('editing_v12',{}),pause_uploads=False))
+                if not eligible(cfg,clip):
+                    from pipeline.backlog_quality import revalidate
+                    revalidate(self.config,clip,human=False)
+                changed=self.queue.approve_clip(queue_id)
             elif action=='reject': changed=self.queue.reject_clip(queue_id)
             else: changed=self.index.review(queue_id)
-        return 'Action recorded.' if changed else 'No change; current state does not allow this action.'
+        return ('Clip approved for eligible publishing.' if action in ('approve','quality_review') else 'Action recorded.') if changed else 'No change; current state does not allow this action.'
 
     def page(self):
         s=self.snapshot(); e=lambda x:html.escape('—' if x is None else str(x),quote=True)
@@ -181,16 +196,25 @@ class Dashboard:
             match_label='Not indexed' if not dup else ('; '.join(f"#{m['queue_id']} ({', '.join(f'{k} {v:.2f}' for k,v in m['scores'].items())})" for m in matches) or 'No match')
             if dup and dup['reviewed']: match_label+=' · reviewed'
             buttons=''
+            quality_label=''
+            if self.config.get('editing_v12',{}).get('enabled') is True:
+                from pipeline.intelligent_editing import evidence_path
+                try:
+                    evidence=json.loads(evidence_path(self.get_clip(qid)['video_path']).read_text(encoding='utf-8'))
+                    quality_label='Quality passed' if evidence.get('passed') else '; '.join(evidence['decision']['review_reasons'])
+                    quality_label+=' · '+str(evidence.get('actual_layout',''))
+                    if not evidence.get('passed') and c['status']=='pending_review': buttons+=form('quality_review','Accept after preview',qid)
+                except (OSError,ValueError,KeyError,TypeError): quality_label='Legacy/no editing evidence — regenerate'
             if c['status']=='pending_review': buttons+=form('approve','Approve',qid)
             if c['status'] in ('pending_review','approved'): buttons+=form('reject','Reject',qid)
             if matches and not dup['reviewed']: buttons+=form('duplicate_review','Acknowledge match',qid)
-            clips.append(f'<tr><td>{qid}</td><td>{e(c["title"])}<small>{e(c["category"])} · {e(c["duration"])}s</small></td><td>{e(c["status"])}</td><td>{e(match_label)}</td><td><a href="/preview?id={qid}">Preview MP4</a></td><td>{buttons}</td></tr>')
+            clips.append(f'<tr data-clip-row="{qid}"><td>{qid}</td><td>{e(c["title"])}<small>{e(c["category"])} · {e(c["duration"])}s</small></td><td>{e(c["status"])}</td><td>{e(match_label)}<small>{e(quality_label)}</small></td><td><a href="/preview?id={qid}">Preview MP4</a></td><td>{buttons}</td></tr>')
         metrics=''.join('<tr>'+''.join(f'<td>{e(r[k])}</td>' for k in ('queue_id','title','views','likes','comments','view_delta','interaction_rate','observed_at'))+'</tr>' for r in s['analytics'])
         controls=(form('start','Start configured orchestrator')+form('stop','Stop dashboard-owned process')) if self.allow_control else '<small>Process controls disabled; use --allow-control to enable.</small>'
         switches=' · '.join(f'{e(k.replace("_"," "))}: {"ON" if v else "OFF"}' for k,v in s['switches'].items())
         services=', '.join(f'{k}: {v}' for k,v in s['services'].items())
         return '''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ClipForge AI — Local dashboard</title><style>
-:root{color-scheme:dark}*{box-sizing:border-box}body{font:15px system-ui,sans-serif;background:#0a101c;color:#e7edf8;margin:0;padding:24px;max-width:1500px;margin-inline:auto}header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}h1{margin:0;font-size:27px;letter-spacing:-.5px}h2{font-size:17px;color:#c4d5f5}small{color:#9fb0cc;display:block;font-size:12px;margin-top:5px}section{background:#121b2b;border:1px solid #24324b;border-radius:12px;padding:18px;margin:16px 0;overflow:auto}.counts{display:flex;flex-wrap:wrap;gap:10px}.counts div{background:#1c2940;border-radius:8px;padding:12px;min-width:105px}.counts strong{font-size:21px;color:#95d9d2}table{width:100%;border-collapse:collapse;min-width:670px}th,td{text-align:left;vertical-align:top;padding:11px;border-bottom:1px solid #2b3850}th{color:#93abc9;font-size:12px;text-transform:uppercase}a{color:#8dc8f8}form{display:inline-block;margin:2px}button,.refresh{border:1px solid #4e6a9a;border-radius:6px;background:#233a60;color:white;padding:8px 12px;cursor:pointer;text-decoration:none;display:inline-block}.note{color:#d9c39a}p{line-height:1.5}</style></head><body>'''+f'<header><div><h1>ClipForge AI</h1><small>Local dashboard · channel {e(s["channel"])}</small></div><div><a class="refresh" href="/automation-setup">Channel &amp; automation setup</a> <a class="refresh" href="/automation-setup#storage">Storage &amp; scheduling</a> <a class="refresh" href="/studio">Custom Clipping Studio</a> <a class="refresh" href="/">Refresh</a></div></header><section><h2>Automation controls</h2><p>Automatic clips: minimum {max(30,int(self.config.get("automation_policy",{}).get("min_duration",30)))} seconds of source content.</p><p>{e(switches)}</p><p>Recorded orchestrator status: <b>{e(s["recorded_orchestrator_state"])}</b> · {e(s["recorded_at"])}<small>This is a persisted snapshot, not a live process check. Dashboard-owned process running: {e(s["dashboard_owned_process_running"])}.</small></p><p>{e(services)} · Free disk: {e(s["disk_free_gb"])} GB</p>{controls}<p class="note">{e(self.message)}</p><small>Approving or acknowledging a duplicate does not bypass source authorization, channel identity, private upload or retry safeguards.</small></section>'+counts('Source registry',s['source_counts'])+counts('Processing queue',s['processing_counts'])+counts('Publishing queue',s['publishing_counts'])+f'<section><h2>Processing jobs (up to 100)</h2><table><thead><tr><th>ID</th><th>Title</th><th>Status</th><th>Attempts</th><th>Detector</th><th>Verified</th></tr></thead><tbody>{jobs}</tbody></table></section><section><h2>Clip review (latest 100)</h2><table><thead><tr><th>ID</th><th>Title</th><th>Status</th><th>Duplicate evidence</th><th>Preview</th><th>Actions</th></tr></thead><tbody>{"".join(clips)}</tbody></table></section><section><h2>Performance snapshots</h2><small>Data API counters; interaction rate = (likes + comments) / views × 100. Private video metrics may be zero or unavailable.</small><table><thead><tr><th>ID</th><th>Title</th><th>Views</th><th>Likes</th><th>Comments</th><th>View change</th><th>Interaction %</th><th>Observed UTC</th></tr></thead><tbody>{metrics}</tbody></table></section><small>Local-only development alpha · No remote access supported</small></body></html>'
+:root{color-scheme:dark}*{box-sizing:border-box}body{font:15px system-ui,sans-serif;background:#0a101c;color:#e7edf8;margin:0;padding:24px;max-width:1500px;margin-inline:auto}header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}h1{margin:0;font-size:27px;letter-spacing:-.5px}h2{font-size:17px;color:#c4d5f5}small{color:#9fb0cc;display:block;font-size:12px;margin-top:5px}section{background:#121b2b;border:1px solid #24324b;border-radius:12px;padding:18px;margin:16px 0;overflow:auto}.counts{display:flex;flex-wrap:wrap;gap:10px}.counts div{background:#1c2940;border-radius:8px;padding:12px;min-width:105px}.counts strong{font-size:21px;color:#95d9d2}table{width:100%;border-collapse:collapse;min-width:670px}th,td{text-align:left;vertical-align:top;padding:11px;border-bottom:1px solid #2b3850}th{color:#93abc9;font-size:12px;text-transform:uppercase}a{color:#8dc8f8}form{display:inline-block;margin:2px}button,.refresh{border:1px solid #4e6a9a;border-radius:6px;background:#233a60;color:white;padding:8px 12px;cursor:pointer;text-decoration:none;display:inline-block}.note{color:#d9c39a}p{line-height:1.5}</style></head><body>'''+f'<header><div><h1>ClipForge AI</h1><small>Local dashboard · channel {e(s["channel"])}</small></div><div><a class="refresh" href="/automation-setup">Channel &amp; automation setup</a> <a class="refresh" href="/automation-setup#storage">Storage &amp; scheduling</a> <a class="refresh" href="/studio">Custom Clipping Studio</a> <a class="refresh" href="/">Refresh</a></div></header><section><h2>Automation controls</h2><p>Automatic clips: minimum {max(30,int(self.config.get("automation_policy",{}).get("min_duration",30)))} seconds of source content.</p><p>{e(switches)}</p><p>Recorded orchestrator status: <b>{e(s["recorded_orchestrator_state"])}</b> · {e(s["recorded_at"])}<small>This is a persisted snapshot, not a live process check. Dashboard-owned process running: {e(s["dashboard_owned_process_running"])}.</small></p><p>{e(services)} · Free disk: {e(s["disk_free_gb"])} GB</p>{controls}<p class="note">{e(self.message)}</p><small>Approving or acknowledging a duplicate does not bypass source authorization, channel identity, private upload or retry safeguards.</small></section>'+counts('Source registry',s['source_counts'])+counts('Processing queue',s['processing_counts'])+counts('Publishing queue',s['publishing_counts'])+f'<section><h2>Processing jobs (up to 100)</h2><table><thead><tr><th>ID</th><th>Title</th><th>Status</th><th>Attempts</th><th>Detector</th><th>Verified</th></tr></thead><tbody>{jobs}</tbody></table></section><section><h2 id="clip-review">Clip review (latest 100)</h2><p role="status" class="note">{e(self.message)}</p><table><thead><tr><th>ID</th><th>Title</th><th>Status</th><th>Duplicate evidence</th><th>Preview</th><th>Actions</th></tr></thead><tbody>{"".join(clips)}</tbody></table></section><section><h2>Performance snapshots</h2><small>Data API counters; interaction rate = (likes + comments) / views × 100. Private video metrics may be zero or unavailable.</small><table><thead><tr><th>ID</th><th>Title</th><th>Views</th><th>Likes</th><th>Comments</th><th>View change</th><th>Interaction %</th><th>Observed UTC</th></tr></thead><tbody>{metrics}</tbody></table></section><small>Local-only development alpha · No remote access supported</small></body></html>'
 
 
 def make_handler(app):
@@ -206,15 +230,21 @@ def make_handler(app):
             self.send_header('X-Frame-Options','DENY')
             self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; media-src 'self' blob:; img-src 'self' blob:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
         def reply(self,status,body,kind='text/plain; charset=utf-8'):
+            if kind.startswith('text/html') and '<body>' in body:
+                from pipeline.dashboard_ux import decorate
+                body=decorate(body,app,urlsplit(self.path).path)
             data=body.encode('utf-8'); self.send_response(status); self.security_headers(); self.send_header('Content-Type',kind); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
         def do_GET(self):
             if not self.allowed_host(): return self.reply(403,'Invalid host')
             url=urlsplit(self.path)
             try:
+                if url.path=='/dashboard-actions.js':
+                    from pipeline.dashboard_ux import ACTION_JS
+                    return self.reply(200,ACTION_JS,'application/javascript; charset=utf-8')
                 if url.path=='/': return self.reply(200,app.page(),'text/html; charset=utf-8')
                 if url.path=='/automation-setup':
                     from pipeline.automation_ui import page
-                    return self.reply(200,page(app),'text/html; charset=utf-8')
+                    return self.reply(200,page(app,parse_qs(url.query)),'text/html; charset=utf-8')
                 if url.path=='/studio': return self.reply(200,app.studio().page(),'text/html; charset=utf-8')
                 if url.path=='/studio-jobs': return self.reply(200,app.studio().job_rows(),'text/html; charset=utf-8')
                 if url.path=='/studio-tools.js':
@@ -298,7 +328,7 @@ def make_handler(app):
                 try: app.setup_message=handle(app,self)
                 except (ValueError,RuntimeError,OSError) as exc: app.setup_message='Request refused: '+str(exc)[:300]
                 except Exception: app.setup_message='Setup failed; check local configuration.'
-                self.send_response(303); self.security_headers(); self.send_header('Location','/automation-setup'); self.end_headers(); return
+                self.send_response(303); self.security_headers(); self.send_header('Location',getattr(self,'setup_redirect','/automation-setup')); self.end_headers(); return
             if self.path=='/studio-upload-preview':
                 from pipeline.preview_media import uploaded_proxy
                 try:
@@ -322,7 +352,7 @@ def make_handler(app):
                 try: studio.post(self)
                 except (ValueError,RuntimeError,OSError) as exc: studio.message='Request refused: '+str(exc)[:400]
                 except Exception: studio.message='Request failed; inspect local worker logs.'
-                self.send_response(303); self.security_headers(); self.send_header('Location','/studio'); self.end_headers(); return
+                self.send_response(303); self.security_headers(); self.send_header('Location','/studio#assets' if self.path=='/studio-asset' else '/studio'); self.end_headers(); return
             if self.headers.get('Content-Type','').split(';')[0]!='application/x-www-form-urlencoded': return self.reply(415,'Unsupported form')
             try:
                 length=int(self.headers.get('Content-Length','0'))
@@ -331,15 +361,17 @@ def make_handler(app):
                 if not hmac.compare_digest(form.get('token',[''])[0],app.token): return self.reply(403,'Invalid confirmation token')
                 action=form.get('action',[''])[0]; qid=int(form['id'][0]) if 'id' in form else None
                 app.message=app.action(action,qid)
-            except (ValueError,RuntimeError): app.message='Action refused: invalid state, unavailable item, or active worker lock.'
+            except (ValueError,RuntimeError) as exc: app.message='Action refused: '+str(exc)[:300]
             except Exception: app.message='Action failed; consult local logs.'
-            self.send_response(303); self.security_headers(); self.send_header('Location','/'); self.end_headers()
+            self.send_response(303); self.security_headers(); self.send_header('Location','/#clip-review' if locals().get('qid') is not None else '/'); self.end_headers()
     return Handler
 
 
 def serve(root,config_path,port=8765,allow_control=False):
     app=Dashboard(root,config_path,allow_control)
     server=ThreadingHTTPServer(('127.0.0.1',port),make_handler(app))
+    from pipeline.channel_connection import start_verification
+    start_verification(app,interactive=False)
     print(f'ClipForge dashboard: http://127.0.0.1:{server.server_port}/',flush=True)
     try: server.serve_forever()
     except KeyboardInterrupt: pass

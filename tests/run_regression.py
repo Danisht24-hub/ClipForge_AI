@@ -12,11 +12,11 @@ SUITES = [
     'test_processing_queue.py', 'test_phase19.py', 'test_phase20.py',
     'test_phase21.py', 'test_phase22.py', 'test_stabilization.py',
     'test_stabilization_integration.py', 'test_process_containment.py',
-    'test_phase23_30.py', 'test_creator_studio.py', 'test_creator_polish.py', 'test_creator_pro.py', 'test_automation_preview.py', 'test_public_mode.py', 'test_lifecycle.py', 'test_backfill.py',
+    'test_phase23_30.py', 'test_creator_studio.py', 'test_creator_polish.py', 'test_creator_pro.py', 'test_automation_preview.py', 'test_public_mode.py', 'test_lifecycle.py', 'test_backfill.py', 'test_phase31.py', 'test_automatic_layout.py', 'test_v12.py', 'test_dashboard_ux.py', 'test_studio_upgrade.py', 'test_channel_connection.py', 'test_v13_laptop.py', 'test_visual_quality_hotfix.py', 'test_lowlight_quality.py', 'test_youtube_schedule_status.py', 'test_continuous_flow.py', 'test_stability_retention.py', 'test_v14_stability_audit.py', 'test_long_transcription.py', 'test_storage_recovery_v142.py', 'test_review_upload_separation.py', 'test_v15_dashboard_actions.py', 'test_v152_channel_lifecycle.py', 'test_v153_source_transfer.py', 'test_v154_shared_source.py', 'test_v161_oauth_lifecycle.py', 'test_v162_privacy_controls.py',
 ]
 
 def main():
-    env = dict(os.environ, PYTHONPATH=str(ROOT))
+    env = dict(os.environ, PYTHONPATH=str(ROOT), PYTHONUTF8="1", PYTHONIOENCODING="utf-8:backslashreplace")
     failed = []
     for name in SUITES:
         path = ROOT/'tests'/name

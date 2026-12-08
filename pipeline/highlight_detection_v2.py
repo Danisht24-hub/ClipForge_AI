@@ -1,4 +1,5 @@
 import numpy as np
+from bisect import bisect_left, bisect_right
 
 from pipeline.highlight_detection import HighlightDetector
 from pipeline.content_analysis import ContentAnalyzer
@@ -26,6 +27,25 @@ class HighlightDetectorV2(HighlightDetector):
             "max_text_similarity",
             0.70
         )
+
+    def _prepare_index(self,transcript):
+        words=[w for s in transcript['segments'] for w in s.get('words',[])]
+        times=[(w['start']+w['end'])/2 for w in words]
+        self._index_ref=transcript
+        self._words=words; self._midpoints=times
+        self._ordered=all(a<=b for a,b in zip(times,times[1:]))
+        self._starts=sorted(s['start'] for s in transcript['segments'])
+        self._ends=sorted(s['end'] for s in transcript['segments'])
+
+    def get_words(self,transcript,start,end):
+        if getattr(self,'_index_ref',None) is transcript and self._ordered:
+            return self._words[bisect_left(self._midpoints,start):bisect_left(self._midpoints,end)]
+        return super().get_words(transcript,start,end)
+
+    @staticmethod
+    def _nearest(values,x):
+        i=bisect_left(values,x)
+        return min((abs(values[j]-x) for j in (i-1,i) if 0<=j<len(values)),default=float('inf'))
 
     # ----------------------------------
     # Score candidate clip
@@ -66,12 +86,9 @@ class HighlightDetectorV2(HighlightDetector):
             "energy"
         ]
 
-        mask = (
-            (timestamps >= start)
-            & (timestamps < end)
-        )
-
-        window_energy = energy[mask]
+        # Audio feature timestamps are generated on an increasing clock.
+        a,b=np.searchsorted(timestamps,[start,end],side='left')
+        window_energy = energy[a:b]
 
         if len(window_energy) == 0:
             return None
@@ -105,15 +122,12 @@ class HighlightDetectorV2(HighlightDetector):
 
         segments = transcript["segments"]
 
-        start_distance = min(
-            abs(start - segment["start"])
-            for segment in segments
-        )
-
-        end_distance = min(
-            abs(end - segment["end"])
-            for segment in segments
-        )
+        if getattr(self,'_index_ref',None) is transcript:
+            start_distance=self._nearest(self._starts,start)
+            end_distance=self._nearest(self._ends,end)
+        else:
+            start_distance=min(abs(start-s['start']) for s in segments)
+            end_distance=min(abs(end-s['end']) for s in segments)
 
         boundary_quality = float(
             (
@@ -222,6 +236,7 @@ class HighlightDetectorV2(HighlightDetector):
         )
 
         duration = transcript["duration"]
+        self._prepare_index(transcript)
 
         audio_features = (
             self.load_audio_features(

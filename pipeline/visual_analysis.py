@@ -157,13 +157,16 @@ class VisualAnalyzer:
                 target = min(int(frame_count)-1, max(0, round(float(timestamp)*fps)))
                 if target <= frame_index:
                     continue
-                while frame_index < target:
-                    if not capture.grab():
-                        break
-                    frame_index += 1
-                if frame_index != target:
-                    break
-                success, frame = capture.retrieve()
+                if (self.config.get('sparse_seek') and target-frame_index>max(1,round(fps*2))
+                        and capture.set(cv2.CAP_PROP_POS_FRAMES,target)):
+                    success,frame=capture.read()
+                    frame_index=target
+                else:
+                    while frame_index < target:
+                        if not capture.grab(): break
+                        frame_index += 1
+                    if frame_index != target: break
+                    success, frame = capture.retrieve()
                 if not success:
                     continue
 

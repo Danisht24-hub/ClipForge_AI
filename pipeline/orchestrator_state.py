@@ -2,6 +2,8 @@ import json
 import os
 import threading
 import uuid
+import time
+import logging
 
 from pathlib import Path
 from datetime import datetime, timezone
@@ -76,15 +78,23 @@ class OrchestratorState:
                     encoding="utf-8"
                 )
 
-                temporary_path.replace(
-                    self.state_path
-                )
-
+                # Windows readers/antivirus can temporarily deny atomic replacement.
+                for attempt in range(8):
+                    try:
+                        temporary_path.replace(self.state_path)
+                        return True
+                    except PermissionError:
+                        if attempt == 7:
+                            raise
+                        time.sleep(min(.5, .025 * 2**attempt))
+            except OSError as exc:
+                # This file is telemetry, not a work queue. Keep the last valid
+                # snapshot and let the next heartbeat retry rather than kill workers.
+                logging.getLogger(__name__).warning('State snapshot write deferred: %s', type(exc).__name__)
+                return False
             finally:
-
-                temporary_path.unlink(
-                    missing_ok=True
-                )
+                try: temporary_path.unlink(missing_ok=True)
+                except OSError: pass
 
     def start(self):
 
@@ -97,6 +107,7 @@ class OrchestratorState:
                 "pid": os.getpid(),
 
                 "session_id": uuid.uuid4().hex,
+                "master_launch_id": os.environ.get("CLIPFORGE_MASTER_LAUNCH"),
 
                 "started_at": self.now(),
 
@@ -170,8 +181,9 @@ class OrchestratorState:
         if not path.is_file():
             return None
 
-        return json.loads(
-            path.read_text(
-                encoding="utf-8"
-            )
-        )
+        for attempt in range(4):
+            try:
+                return json.loads(path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                if attempt < 3: time.sleep(.025 * (attempt + 1))
+        return None

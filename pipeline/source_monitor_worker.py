@@ -410,6 +410,14 @@ class SourceMonitorWorker:
             )
 
             results.append(result)
+            if result.success and not result.first_run and not result.eligible:
+                try:
+                    from pipeline.continuous_flow import replenish
+                    message=replenish(self,source)
+                    logger.info('Flow backfill: %s',message)
+                except Exception as exc:
+                    from pipeline.source_errors import authentication_required
+                    logger.warning('Flow backfill: %s', 'Source authentication challenge; use authorized access' if authentication_required(exc) else 'Historical scan deferred ('+type(exc).__name__+'); see source setup')
 
         logger.info(
             "Monitoring cycle completed."

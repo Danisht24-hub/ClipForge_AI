@@ -48,6 +48,7 @@ def main():
     settings = config.get("publishing", {})
 
     worker = PublishingWorker(config)
+    worker.live_config_path=Path(args.config).resolve()
 
     if args.stats:
 
@@ -72,10 +73,11 @@ def main():
         and settings.get("auto_upload", False) is True
     )
 
+    maintenance = settings.get('enabled') is True and config.get('lifecycle',{}).get('cleanup') is True
     if args.run_once:
 
         result = worker.process_once(
-            execute=execute
+            execute=execute, maintenance=maintenance
         )
 
         print(f"Publishing outcome: {result}")
@@ -83,7 +85,7 @@ def main():
     elif args.continuous:
 
         worker.run_continuously(
-            execute=execute
+            execute=execute, maintenance=maintenance
         )
 
     return 0

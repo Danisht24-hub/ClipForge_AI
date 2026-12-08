@@ -483,17 +483,27 @@ class PublishingHandoff:
 
                     continue
 
-                response = publishing_queue.add_all(
+                if self.config.get('editing_v12',{}).get('enabled') is True:
+                    from pipeline.intelligent_editing import eligible
+                    # Per-clip review; preserve held clips instead of dropping them.
+                    cfg=dict(self.config,editing_v12=dict(self.config['editing_v12'],pause_uploads=False))
+                    auto=self.config.get('automation_policy',{}).get('mode') in {'automatic_private','automatic_public'}
+                    response={'added':0,'duplicates':0,'failed':0}
+                    for item in metadata:
+                        part=publishing_queue.add_all([item],channel_id=self.publishing.get('channel_id','default'),auto_approve=auto and eligible(cfg,item))
+                        for key in response: response[key]+=part.get(key,0)
+                else:
+                    response = publishing_queue.add_all(
 
-                    metadata,
+                        metadata,
 
-                    channel_id=self.publishing.get(
-                        "channel_id",
-                        "default"
-                    ),
+                        channel_id=self.publishing.get(
+                            "channel_id",
+                            "default"
+                        ),
 
-                    auto_approve=self.config.get("automation_policy",{}).get("mode") in {"automatic_private", "automatic_public"}
-                )
+                        auto_approve=self.config.get("automation_policy",{}).get("mode") in {"automatic_private", "automatic_public"}
+                    )
 
                 if self.config.get("duplicates", {}).get("enabled", False) is True:
                     from pipeline.duplicate_intelligence import index_registered_metadata

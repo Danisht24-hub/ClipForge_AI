@@ -52,6 +52,8 @@ class CreatorJobs:
         self.base=self.root/'data'/'creator_jobs'/profile; self.assets=self.root/'data'/'creator_assets'/profile
         self.base.mkdir(parents=True,exist_ok=True)
         for name in ('music','outros','brands'): (self.assets/name).mkdir(parents=True,exist_ok=True)
+        from pipeline.music_library import seed
+        seed(self.root, self.assets/'music')
         self.clips=Path(self.config.get('pipeline',{}).get('paths',{}).get('clips','output/clips')).resolve()/'creator'
         self.lock=self.root/'data'/'creator_jobs'/'creator.lock'; self.processes={}; self.submit_lock=threading.RLock()
     def job(self,jid):
@@ -114,6 +116,8 @@ class CreatorJobs:
                 from pipeline.creator_edit import validated_edit
                 manual=validated_edit(self,parent,raw)
             settings=normalize(raw,name)
+            if raw.get('layout','auto')=='auto' and settings['layout']=='gaming_split':
+                settings['layout']='blurred_background'; settings.pop('facecam',None); settings.pop('auto_facecam',None)
             if manual:
                 settings['max_clips']=1
             if settings.get('music')=='auto':
@@ -164,7 +168,9 @@ def run_job(config_path,jid):
         try:
             orch=ApplicationLock(jobs.config.get('orchestrator',{}).get('instance_lock','database/orchestrator.lock'))
             if not orch.acquire(): raise RuntimeError('Autonomous orchestrator is running')
+            resource=ApplicationLock(jobs.root/'data'/'shared_processing.lock')
             try:
+                if not resource.acquire(): raise RuntimeError('Shared processing engine is busy; retry when it is idle')
                 write_json(state,{'status':'running','clips':[]})
                 from pipeline.creator_edit import Cancelled
                 if not spec['queue'] and (work/'cancel.requested').exists(): raise Cancelled('Cancelled before preparing source')
@@ -178,9 +184,7 @@ def run_job(config_path,jid):
                         category=infer_category(info.get('title') or '')
                         spec['settings']['category']=category
                         if spec.get('auto_layout'):
-                            spec['settings']['layout']=DEFAULTS[category]
-                            if category=='gaming':
-                                spec['settings']['facecam']=[.02,.02,.28,.28]
+                            spec['settings']['layout']='blurred_background' if category=='gaming' else DEFAULTS[category]
                         write_json(work/'job.json',spec)
                     from pipeline.video_ingestion import VideoIngestion
                     settings=dict(jobs.config.get('ingestion',{}),download_directory=str(work/'download'))
@@ -214,7 +218,7 @@ def run_job(config_path,jid):
                 app.pipeline_config['reuse_highlights']=False
                 report=app.run(path,detector_version='v3',max_clips=s['max_clips'],force=False,category=s['category'],source_url=url)
                 write_json(state,{'status':report['status'],'clips':report['clips'],'queue':report.get('publishing_queue',{})})
-            finally: orch.release()
+            finally: resource.release(); orch.release()
         finally: lock.release()
     except Exception as exc:
         from pipeline.creator_edit import Cancelled

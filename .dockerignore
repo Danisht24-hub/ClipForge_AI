@@ -1,0 +1,6 @@
+# Build context allowlist: no credentials, SQLite, configuration or media.
+**
+!requirements.txt
+!requirements-creator.txt
+!deployment/
+!deployment/Dockerfile

@@ -1,0 +1,18 @@
+[Unit]
+Description=ClipForge multi-channel master (local CPU deployment)
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=simple
+User=clipforge
+WorkingDirectory=/opt/clipforge
+ExecStart=/opt/clipforge/.venv/bin/python -u /opt/clipforge/clipforge.py master --port 8772 --autostart
+Restart=on-failure
+RestartSec=30
+KillMode=mixed
+TimeoutStopSec=180
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077
+[Install]
+WantedBy=multi-user.target

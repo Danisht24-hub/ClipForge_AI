@@ -15,8 +15,27 @@ def limits(config,source_id=None):
     return lo,hi
 
 
+def safe_automatic_layout(config):
+    """A source category is not proof of a separate webcam and gameplay feed.
+
+    Never manufacture a facecam from an arbitrary corner in unattended jobs.
+    Keep explicit split-screen available in manual Creator Studio only.
+    """
+    layout=config.setdefault('layout',{})
+    creative=config.get('creator_job')
+    if layout.get('mode')=='gaming_split' or (isinstance(creative,dict) and creative.get('layout')=='gaming_split'):
+        layout['mode']='blurred_background'
+        if isinstance(creative,dict):
+            creative['layout']='blurred_background'
+            creative.pop('facecam',None)
+            creative.pop('auto_facecam',None)
+        print('[AUTOMATION] Unverified gaming split replaced with full-frame blurred background')
+    return layout.get('mode','blurred_background')
+
+
 def enforce(config,source_id=None):
     lo,hi=limits(config,source_id)
+    safe_automatic_layout(config)
     for key in ('highlights','highlights_v2','highlights_v3'):
         config.setdefault(key,{}).update(min_duration=lo,max_duration=hi,preferred_duration=(lo+hi)//2,candidate_durations=sorted({lo,(lo+hi)//2,hi}))
     config.setdefault('quality',{}).update(min_clip_duration=lo,max_clip_duration=hi)

@@ -84,7 +84,9 @@ def main():
         apply(app,lifecycle)
         from pipeline.lifecycle import schedule_enabled
         assert schedule_enabled(app.config) and app.config['lifecycle']['cleanup']
-        assert app.config['pipeline']['version']=='1.0.0-alpha'
+        assert app.config['pipeline']['version']=='1.2.0-alpha'
+        assert app.config['lifecycle']['scheduled_uploads_per_day']==10
+        assert app.config['lifecycle']['scheduled_upload_interval_minutes']==5
         apply(app,dict(action='emergency_stop'))
         assert not schedule_enabled(app.config)
         jobs=app.studio().jobs
