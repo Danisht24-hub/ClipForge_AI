@@ -4,7 +4,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
+def release_scope_allowed(config):
+    from pipeline.local_source_policy import local_only
+    return not local_only(config)
+
+
 def auth(config):
+    if not release_scope_allowed(config):
+        raise ValueError('Playlist write permission is disabled for local-file profiles in the two-scope release candidate.')
+    from pipeline.privacy_consent import require
+    require(config)
     from pipeline.youtube_auth import YouTubeAuth
     yt=config['youtube']; token=Path(yt.get('token_path','credentials/token.json')).with_name('playlist_token.json')
     obj=YouTubeAuth(yt['client_secrets'],token)
@@ -32,6 +41,7 @@ def assign(api,channel,playlist,video):
 
 
 def enqueue(config,queue,clip,video_id):
+    if not release_scope_allowed(config): return
     opts=config.get('editing_v12',{}); playlists=opts.get('playlists',{})
     playlist=playlists.get(clip.get('category')) or playlists.get('default')
     if not playlist or opts.get('playlist_enabled') is not True: return
@@ -41,6 +51,7 @@ def enqueue(config,queue,clip,video_id):
 
 
 def retry(config,queue,logger):
+    if not release_scope_allowed(config): return
     opts=config.get('editing_v12',{})
     if opts.get('playlist_enabled') is not True: return
     with queue.connect() as c:

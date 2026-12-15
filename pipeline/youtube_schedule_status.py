@@ -6,7 +6,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from pipeline.channel_connection import token_binding
-from pipeline.lifecycle import utc, IST
+from pipeline.lifecycle import utc, schedule_zone
 
 REFRESH_SECONDS = 600
 MIN_REFRESH_SECONDS = 30
@@ -102,7 +102,14 @@ class ScheduleSnapshot:
 
     def poll(self, app, force=False):
         """Start at most one scan; return immediately, never block dashboard on API."""
+        from pipeline.privacy_consent import allowed, REQUIRED_MESSAGE
         with app.control_lock:
+            if not allowed(app.config):
+                with self.lock:
+                    self.key = self.result = self.error = None
+                    self.last_attempt = float('-inf')
+                return dict(state='unavailable', count=None, message=REQUIRED_MESSAGE)
+            zone = schedule_zone(app.config)
             yt = copy.deepcopy(app.config.get('youtube', {}))
             key = (yt.get('expected_channel_id'), yt.get('token_path','credentials/token.json'), token_binding(app, yt))
         with self.lock:
@@ -121,7 +128,10 @@ class ScheduleSnapshot:
                     try:
                         result = remote_scan(app.root, yt)
                     except Exception as exc:
-                        _, error = describe(exc)
+                        state, error = describe(exc)
+                        if state in ('reconnect_required','mismatch','no_channel'):
+                            with self.lock:
+                                if self.key == key: self.result = None
                     with app.control_lock:
                         current = app.config.get('youtube', {})
                         current_key = (current.get('expected_channel_id'), current.get('token_path','credentials/token.json'), token_binding(app, current))
@@ -135,8 +145,12 @@ class ScheduleSnapshot:
             if self.result is None:
                 return dict(state='checking' if self.busy else 'unavailable', count=None, message='Checking YouTube…' if self.busy else self.error or 'No snapshot yet.')
             now = datetime.now(timezone.utc)
+            from pipeline.api_data_retention import current
+            if not current(self.result.get('checked_at'),now):
+                self.result = None
+                return dict(state='checking' if self.busy else 'unavailable', count=None, message='Expired cached schedule; refresh required.')
             rows = [r for r in self.result['rows'] if utc(r['at']) > now]
             stale = bool(self.error or (now-utc(self.result['checked_at'])).total_seconds()>REFRESH_SECONDS*2)
             attention=self.result.get('attention',[])
             future_ids={r['id'] for r in rows}
-            return dict(remote_attention=attention[:10],processing_other=sum(r['status']=='Processing pending on YouTube' and r['id'] not in future_ids for r in attention),remote_failed=sum(r['status']!='Processing pending on YouTube' for r in attention),state='stale' if stale else 'partial' if not self.result['complete'] else 'verified', count=len(rows), complete=self.result['complete'], checked_at=self.result['checked_at'], refreshing=self.busy, processing=sum(r['processing'] for r in rows), scanned=self.result['scanned'], next_at=utc(rows[0]['at']).astimezone(IST).strftime('%d %b %H:%M IST') if rows else None, message=self.error or ('Scan incomplete; total may be higher.' if not self.result['complete'] else 'Future schedules reported by YouTube.'), rows=[dict(title=r['title'], at=utc(r['at']).astimezone(IST).strftime('%d %b %H:%M IST'), processing=r['processing']) for r in rows[:10]])
+            return dict(remote_attention=attention[:10],processing_other=sum(r['status']=='Processing pending on YouTube' and r['id'] not in future_ids for r in attention),remote_failed=sum(r['status']!='Processing pending on YouTube' for r in attention),state='stale' if stale else 'partial' if not self.result['complete'] else 'verified', count=len(rows), complete=self.result['complete'], checked_at=self.result['checked_at'], refreshing=self.busy, processing=sum(r['processing'] for r in rows), scanned=self.result['scanned'], next_at=utc(rows[0]['at']).astimezone(zone).strftime('%d %b %H:%M %Z') if rows else None, message=self.error or ('Scan incomplete; total may be higher.' if not self.result['complete'] else 'Future schedules reported by YouTube.'), rows=[dict(title=r['title'], at=utc(r['at']).astimezone(zone).strftime('%d %b %H:%M %Z'), processing=r['processing']) for r in rows[:10]])

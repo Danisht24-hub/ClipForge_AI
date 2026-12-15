@@ -1,6 +1,8 @@
 """Revalidate existing exact-hash renders; never clear technical failures blindly."""
 import json
 import logging
+import math
+import re
 import time
 import uuid
 from pathlib import Path
@@ -13,6 +15,86 @@ from pipeline.processing_queue import ProcessingQueue
 
 RECOVERABLE={'source visual samples insufficient','rendered visual samples insufficient',
              'content type uncertain','manual review configured'}
+
+
+def _bounded_json(work, value, max_size):
+    """Read only an ordinary, contained report/checkpoint file."""
+    from pipeline.workspace_auth import inside
+    path=inside(work,value)
+    if not path.is_file() or path.stat().st_size>max_size: raise ValueError('Unavailable bounded report')
+    return json.loads(path.read_text(encoding='utf-8')),path
+
+
+def _same_interval(item, rendered):
+    try:
+        a,b=float(item['start']),float(item['end']); x,y=float(rendered['start']),float(rendered['end'])
+        return all(math.isfinite(v) for v in (a,b,x,y)) and 0<=a<b and abs(a-x)<=.05 and abs(b-y)<=.05
+    except (KeyError,TypeError,ValueError,OverflowError):return False
+
+
+def review_transcript(config,clip,job,report,rendered):
+    """Recover words from exact completed job metadata, or its hashed checkpoint.
+
+    An unavailable or ambiguous transcript returns empty evidence, never a guessed
+    title, another clip's text or a transcript from a different attempt.
+    """
+    from pipeline.workspace_auth import inside,no_links
+    try:
+        result=job.get('result') or {}
+        if job.get('status')!='completed' or not job.get('metadata_verified') or report.get('source_url')!=clip.get('source_url'):return ''
+        workspace=no_links(Path(config['processing']['workspace_directory']))
+        work=inside(workspace,result['workspace'])
+        if not work.is_dir():return ''
+        target=inside(work,rendered['video'])
+    except (OSError,ValueError,TypeError,KeyError,AttributeError):return ''
+    try:
+        items,_=_bounded_json(work,report['publishing_metadata_path'],16*1024**2)
+        matches=[]
+        if isinstance(items,list):
+            for item in items:
+                if not isinstance(item,dict) or item.get('source_url')!=clip.get('source_url') or not _same_interval(item,rendered):continue
+                try:
+                    if inside(work,item['video_path'])==target:matches.append(item)
+                except (OSError,ValueError,KeyError,TypeError):continue
+        if len(matches)==1 and isinstance(matches[0].get('transcript'),str) and matches[0]['transcript'].strip():
+            return matches[0]['transcript'][:20000]
+        if len(matches)>1:return ''
+    except (OSError,ValueError,TypeError,KeyError,AttributeError):pass
+    try:
+        source,_=_bounded_json(work,'source_checkpoint.json',16384)
+        checkpoint,_=_bounded_json(work,'transcript_checkpoint.json',65536)
+        meta=result['source_metadata']; video_id=job['video_id']
+        a,b=float(rendered['start']),float(rendered['end'])
+        duration=float(source['duration'])
+        if not all(math.isfinite(v) for v in (a,b,duration)) or not 0<=a<b<=duration+0.05:return ''
+        if (source.get('version')!=1 or checkpoint.get('version')!=1 or source.get('video_id')!=video_id or
+            meta.get('video_id')!=video_id or not meta.get('channel_id') or meta['channel_id']!=source.get('channel_id') or
+            meta.get('video_url')!=clip.get('source_url') or abs(float(meta['duration_seconds'])-duration)>2 or
+            not re.fullmatch(r'[a-f0-9]{64}',source.get('sha256','')) or checkpoint.get('source_hash')!=source['sha256']):return ''
+        raw=inside(work,source['relative'])
+        if not raw.is_relative_to(work/'raw'):return ''
+        path=inside(work,checkpoint['relative'])
+        if not path.is_relative_to(work/'transcripts') or path.suffix!='.json' or not path.is_file() or path.stat().st_size>64*1024**2:return ''
+        data=path.read_bytes()
+        import hashlib
+        if hashlib.sha256(data).hexdigest()!=checkpoint.get('sha256'):return ''
+        obj=json.loads(data)
+        if not math.isfinite(float(obj['duration'])) or abs(float(obj['duration'])-duration)>5 or not isinstance(obj['segments'],list):return ''
+        words=[]; chars=0
+        for seg in obj['segments']:
+            if not isinstance(seg,dict):continue
+            candidates=seg.get('words') or [{'start':seg.get('start'),'end':seg.get('end'),'word':seg.get('text','')}]
+            if not isinstance(candidates,list):continue
+            for w in candidates:
+                try:
+                    lo,hi=float(w['start']),float(w['end']); word=w['word']
+                    if not (math.isfinite(lo) and math.isfinite(hi) and a<=lo<hi<=b and isinstance(word,str)):continue
+                    word=word.strip()
+                    if word:words.append(word[:1000]);chars+=len(words[-1])+1
+                    if chars>=20000:return ' '.join(words)[:20000]
+                except (KeyError,TypeError,ValueError,OverflowError):continue
+        return ' '.join(words)[:20000]
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError):return ''
 
 
 def revalidate(config,clip,human=False):
@@ -29,6 +111,21 @@ def revalidate(config,clip,human=False):
         verify_media(clip['video_path'],lo,hi+10,vertical=True)
         return True
     path=Path(clip['video_path']).resolve(); side=evidence_path(path)
+    if not clip.get('source_url'):
+        if not human: raise ValueError('Preview the authorized local clip and use Accept local clip after preview.')
+        if digest(path)!=clip.get('video_hash'): raise ValueError('Local clip hash changed; regenerate.')
+        lo,hi=limits(config)
+        duration=verify_media(path,lo,hi+10,vertical=True)
+        audio=audio_quality(path); visual=sample_quality(path,0,duration)
+        if not audio.get('pass') or not visual.get('pass') or not visual.get('vertical'):
+            raise ValueError('Local clip failed real audio/visual validation; regenerate.')
+        e=dict(version=EVIDENCE_VERSION,channel=clip['channel_id'],source_url=None,sha256=clip['video_hash'],
+               local_human_review=True,passed=True,actual_layout='manual local',output_audio=audio,output_visual=visual,
+               decision={'review_reasons':[]})
+        temp=side.with_name(side.name+'.'+uuid.uuid4().hex+'.tmp')
+        try: temp.write_text(json.dumps(e,indent=2),encoding='utf-8');temp.replace(side)
+        finally:temp.unlink(missing_ok=True)
+        return True
     try: e=json.loads(side.read_text(encoding='utf-8'))
     except (OSError,ValueError): raise ValueError('No reliable editing evidence; regenerate this legacy clip.')
     if (e.get('version')!=EVIDENCE_VERSION or e.get('sha256')!=clip['video_hash'] or
@@ -75,15 +172,7 @@ def revalidate(config,clip,human=False):
     if 'content type uncertain' in reasons:
         # Recover the actual verified report's transcript instead of classifying
         # every old clip from its source title alone. No relaxation of niche gates.
-        text=''
-        try:
-            report_file=Path(report.get('publishing_metadata_path') or '').resolve()
-            job_workspace=Path((job.get('result') or {})['workspace']).resolve()
-            if job_workspace.is_relative_to(workspace) and report_file.is_relative_to(job_workspace) and report_file.is_file() and report_file.stat().st_size<=16*1024**2:
-                items=json.loads(report_file.read_text(encoding='utf-8'))
-                matching=next((x for x in items if Path(x['video_path']).resolve()==Path(rendered['video']).resolve() and x.get('source_url')==clip['source_url']),None)
-                if matching: text=str(matching.get('transcript') or '')[:20000]
-        except (OSError,ValueError,TypeError,KeyError,AttributeError): pass
+        text=review_transcript(config,clip,job,report,rendered)
         cls=source_classification(config,{'title':job['title'],'category':source.category,'verified_category':source.category},text)
         if cls.get('confidence')=='low' and not human: raise ValueError('Content remains uncertain; preview required.')
         if cls.get('category')=='podcast' and float(clip.get('duration') or 0)<30: raise ValueError('Insufficient podcast duration.')
@@ -102,25 +191,40 @@ def revalidate(config,clip,human=False):
 
 # Bounded retry cache only in process; new render/evidence changes invalidate it.
 _attempted={}
-def promote_pending(config,queue,recovery,logger=None):
+def promote_pending(config,queue,recovery,logger=None,*,max_probes=2,outcomes=None):
+    if type(max_probes) is not int or not 1<=max_probes<=100: raise ValueError("Invalid review batch size")
+    def note(clip,reason):
+        if outcomes is not None: outcomes[clip["id"]]=reason
     if config.get('automation_policy',{}).get('mode') not in ('automatic_public','automatic_private') or config.get('editing_v12',{}).get('enabled') is not True or config.get('automation_policy',{}).get('enabled') is False or config['editing_v12'].get('require_manual_review'):
         return 0
     logger=logger or logging.getLogger(__name__); count=0; probes=0
     from pipeline.duplicate_intelligence import DuplicateIndex
     index=DuplicateIndex(queue.database_path) if config.get('duplicates',{}).get('enabled') is True else None
-    for clip in queue.get_clips(status='pending_review'):
-        if clip['channel_id']!=config.get('publishing',{}).get('channel_id','default') or clip.get('attempts') or recovery.get_state(clip['id']): continue
+    clips=queue.get_clips(status='pending_review')
+    dbkey=str(Path(queue.database_path).resolve())
+    def cache_key(clip):return (dbkey,clip['id'],clip['video_hash'])
+    live_keys={cache_key(clip) for clip in clips}
+    for k in list(_attempted):
+        if k[0]==dbkey and k not in live_keys:_attempted.pop(k,None)
+    # Never let the oldest ambiguous renders consume every two-probe cycle.
+    clips.sort(key=lambda clip: _attempted.get(cache_key(clip),(None,float('-inf')))[1])
+    for clip in clips:
+        if clip['channel_id']!=config.get('publishing',{}).get('channel_id','default') or clip.get('attempts') or recovery.get_state(clip['id']):
+            note(clip,'protected_upload_or_foreign');continue
         side=evidence_path(clip['video_path'])
         try: stamp=side.stat().st_mtime_ns
         except OSError: stamp=None
-        key=(str(queue.database_path),clip['id'],clip['video_hash'])
+        key=cache_key(clip)
         cached=_attempted.get(key)
-        if cached and cached[0]==stamp and time.monotonic()-cached[1]<900: continue
+        if cached and cached[0]==stamp and time.monotonic()-cached[1]<900:
+            note(clip,'missing_editing_evidence' if stamp is None else 'review_cooldown');continue
         if stamp is None:
+            note(clip,"missing_editing_evidence")
             _attempted[key]=(stamp,time.monotonic())
             logger.info('Clip %s still held: No reliable editing evidence; regenerate this legacy clip.',clip['id'])
             continue
-        if probes>=2: break
+        if probes>=max_probes:
+            note(clip,'review_budget_deferred');continue
         probes+=1
         try:
             revalidate(config,clip)
@@ -128,12 +232,19 @@ def promote_pending(config,queue,recovery,logger=None):
                 assessment=index.inspect(clip)
                 if assessment['matches'] and not assessment['reviewed']:
                     raise ValueError('Duplicate review required.')
-            if recovery.get_state(clip['id']): continue
+            if recovery.get_state(clip['id']):
+                note(clip,'protected_upload_or_foreign');continue
             if queue.approve_clip(clip['id']):
-                count+=1; logger.info('Existing clip %s revalidated and approved',clip['id'])
+                _attempted.pop(key,None)
+                count+=1; note(clip,"approved"); logger.info('Existing clip %s revalidated and approved',clip['id'])
+            else:
+                _attempted[key]=(stamp,time.monotonic());note(clip,'queue_state_changed')
         except (ValueError,OSError,KeyError,RuntimeError,TypeError,AttributeError) as exc:
             try: stamp=side.stat().st_mtime_ns
             except OSError: stamp=None
             _attempted[key]=(stamp,time.monotonic())
+            # A count-only report must never include private paths, titles or tokens.
+            reason=str(exc)
+            note(clip,"duplicate_review" if reason=="Duplicate review required." else "uncertain_content" if reason=="Content remains uncertain; preview required." else "quality_or_authorization_hold")
             logger.info('Clip %s still held: %s',clip['id'],str(exc)[:220])
     return count

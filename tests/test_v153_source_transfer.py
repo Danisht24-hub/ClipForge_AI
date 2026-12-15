@@ -43,7 +43,29 @@ def main():
                     refused(lambda:act(confirm='no'),'confirm');refused(lambda:act(destination='default'),'different')
                     refused(lambda:act(snapshot='outdated'),'changed')
                     with ApplicationLock(d['publishing']['worker_lock']): refused(act,'running')
-                    assert '1 added' in act()
+                    # Transfer uses the same guarded abandoned-job recovery as archive.
+                    from pipeline.processing_queue import ProcessingQueue
+                    now=datetime.now(timezone.utc).isoformat()
+                    stale=(datetime.now(timezone.utc)-timedelta(hours=1)).isoformat()
+                    for config in (c,d):
+                        queue=ProcessingQueue(config['processing']['database_path'])
+                        with closing(sqlite3.connect(queue.database_path)) as db,db:
+                            db.execute("INSERT INTO processing_jobs(source_id,platform,video_id,video_url,category,detector,max_clips,status,created_at,updated_at,heartbeat_at) VALUES ('unrelated','youtube','abandoned','https://example.invalid','general','v3',1,'running',?,?,?)",(now,now,now))
+                    before=(a.read_bytes(),b.read_bytes())
+                    refused(act,'stale heartbeat window')
+                    assert before==(a.read_bytes(),b.read_bytes())
+                    for config in (c,d):
+                        with closing(sqlite3.connect(config['processing']['database_path'])) as db,db:
+                            assert db.execute('SELECT status FROM processing_jobs').fetchone()[0]=='running'
+                            db.execute('UPDATE processing_jobs SET heartbeat_at=?',(stale,))
+                    with ApplicationLock(d['publishing']['worker_lock']): refused(act,'running')
+                    assert cl.rows(cl.local_path(root,d['processing']['database_path']),'processing_jobs',['status'])==[('running',)]
+                    result=act()
+                    assert '1 added' in result and 'Recovered 2 abandoned' in result
+                    for config in (c,d):
+                        with closing(sqlite3.connect(config['processing']['database_path'])) as db,db:
+                            assert db.execute('SELECT status FROM processing_jobs').fetchone()[0]=='retry_wait'
+                            db.execute("DELETE FROM processing_jobs WHERE source_id='unrelated'")
                     item=st.load(root,d)[1]['sources'][0]
                     assert item['id']=='one' and not item['enabled'] and not item['reuse_authorized']
                     assert st.load(root,c)[1]['sources'][0]['enabled']

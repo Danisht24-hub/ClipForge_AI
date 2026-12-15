@@ -8,16 +8,39 @@ import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-IST = timezone(timedelta(hours=5, minutes=30))
+IST = timezone(timedelta(hours=5, minutes=30), "IST")
 GIB = 1024**3
 MEDIA = {'.mp4','.mkv','.webm','.mov','.avi','.m4v','.wav','.mp3','.aac','.m4a','.flac','.opus','.ogg','.part','.tmp'}
+
+
+def schedule_zone(config):
+    """Legacy profiles retain IST. Invalid/unavailable zones fail closed."""
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    name=config.get('lifecycle',{}).get('publish_timezone','Asia/Kolkata')
+    if not isinstance(name,str) or not name or len(name)>100:
+        raise ValueError('Invalid publishing timezone')
+    if name=='Asia/Kolkata': return IST
+    if name=='UTC': return timezone.utc
+    try: return ZoneInfo(name)
+    except (ValueError,ZoneInfoNotFoundError, OSError):
+        raise ValueError('Publishing timezone unavailable; choose UTC or Asia/Kolkata, or install IANA tzdata.') from None
+
+
+def slot_utc(day, time_text, zone):
+    """One slot per wall-clock time. Skip DST gaps; choose first fold."""
+    h,m=map(int,time_text.split(':'))
+    wall=datetime(day.year,day.month,day.day,h,m)
+    candidate=wall.replace(tzinfo=zone,fold=0).astimezone(timezone.utc)
+    if candidate.astimezone(zone).replace(tzinfo=None)!=wall: return None
+    return candidate
 
 
 def settings(config):
     p = config.get('lifecycle', {})
     times = p.get('publish_times', ['10:00','14:00','18:00'])
     if not isinstance(times, list) or not 1 <= len(times) <= 3 or len(set(times)) != len(times) or any(not isinstance(t,str) or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',t) for t in times):
-        raise ValueError('Choose 1–3 distinct HH:MM publishing times (IST).')
+        raise ValueError('Choose 1–3 distinct HH:MM publishing times (local timezone).')
+    schedule_zone(config)
     days = int(p.get('backlog_days',7)); free = float(p.get('min_free_gb',20)); cap = float(p.get('max_media_gb',30))
     if not 1<=days<=7 or not math.isfinite(free) or not 1<=free<=1000 or not math.isfinite(cap) or not 1<=cap<=1000:
         raise ValueError('Invalid storage or backlog limits.')
@@ -53,19 +76,22 @@ def upload_budget(history, count, minutes, now=None):
 def backlog_status(config, rows, channel, now=None):
     """Local reservation coverage; not a live YouTube visibility check."""
     now=now or datetime.now(timezone.utc); p=settings(config)
-    local=now.astimezone(IST)
+    zone=schedule_zone(config)
+    local=now.astimezone(zone)
     wanted=set()
     for i in range(p['backlog_days']):
         day=local.date()+timedelta(days=i)
         for t in p['publish_times']:
-            h,m=map(int,t.split(':'))
-            dt=datetime(day.year,day.month,day.day,h,m,tzinfo=IST).astimezone(timezone.utc)
+            dt=slot_utc(day,t,zone)
+            if dt is None: continue
             if dt>now+timedelta(minutes=15): wanted.add(dt)
     relevant=[r for r in rows if r.get('destination_channel_id')==channel and r.get('publish_at')]
     reserved={utc(r['publish_at']) for r in relevant}
     confirmed={utc(r['publish_at']) for r in relevant if r.get('state')=='completed' and r.get('schedule_confirmed')}
+    direct_days=[utc(r['completed_at']).astimezone(zone).date() for r in rows if r.get('destination_channel_id')==channel and not r.get('publish_at') and r.get('privacy_status')=='public' and r.get('completed_at')]
+    open_count=sum(min(sum(x.astimezone(zone).date()==day for x in wanted-reserved),max(0,len(p['publish_times'])-direct_days.count(day)-sum(x.astimezone(zone).date()==day for x in reserved))) for day in {x.astimezone(zone).date() for x in wanted})
     return dict(target=len(wanted),reserved=len(wanted&reserved),confirmed=len(wanted&confirmed),
-                open=len(wanted-reserved),unconfirmed=len((wanted&reserved)-confirmed),
+                open=open_count,unconfirmed=len((wanted&reserved)-confirmed),
                 missed_unconfirmed=sum(utc(r['publish_at'])<=now and not (r.get('state')=='completed' and r.get('schedule_confirmed')) for r in relevant))
 
 
@@ -94,15 +120,16 @@ def choose_slot(config, recovery, channel, now=None):
     p=settings(config); now=now or datetime.now(timezone.utc)
     rows=[r for r in recovery.get_states() if r.get('destination_channel_id')==channel]
     occupied={utc(r['publish_at']) for r in rows if r.get('publish_at')}
-    direct_days=[utc(r['completed_at']).astimezone(IST).date() for r in rows if not r.get('publish_at') and r.get('privacy_status')=='public' and r.get('completed_at')]
+    zone=schedule_zone(config)
+    direct_days=[utc(r['completed_at']).astimezone(zone).date() for r in rows if not r.get('publish_at') and r.get('privacy_status')=='public' and r.get('completed_at')]
     day_limit=len(p['publish_times'])  # release slots are independent of upload throughput
-    local=now.astimezone(IST)
+    local=now.astimezone(zone)
     for i in range(p['backlog_days']):
         day=local.date()+timedelta(days=i)
-        if direct_days.count(day)+sum(x.astimezone(IST).date()==day for x in occupied)>=day_limit: continue
+        if direct_days.count(day)+sum(x.astimezone(zone).date()==day for x in occupied)>=day_limit: continue
         for t in p['publish_times']:
-            h,m=map(int,t.split(':'))
-            dt=datetime(day.year,day.month,day.day,h,m,tzinfo=IST).astimezone(timezone.utc)
+            dt=slot_utc(day,t,zone)
+            if dt is None: continue
             if dt>now+timedelta(minutes=15) and dt not in occupied:
                 return dt.isoformat()
     return None

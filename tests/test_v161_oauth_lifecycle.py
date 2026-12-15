@@ -52,9 +52,15 @@ def dashboard_checks():
         with patch('pipeline.channel_connection.check_remote',return_value={'channel_id':'UC'+'a'*22,'title':'Fixture'}):
             start_verification(app);wait();assert verified_destination(app)
         for state in ('reconnect_required','quota_wait','network_error','oauth_config_error'):
+            # Refresh the fixture before each independent failure; a confirmed
+            # invalid grant must not leave the cached identity visible.
+            with patch('pipeline.channel_connection.check_remote',return_value={'channel_id':'UC'+'a'*22,'title':'Fixture'}):
+                start_verification(app);wait();assert verified_destination(app)
             with patch('pipeline.channel_connection.check_remote',side_effect=fail(state)):
                 start_verification(app);wait();s=connection_status(app)
-                assert s['state']==state and s['last_known'] and not s['verified']
+                assert s['state']==state and s['last_known']==(state!='reconnect_required') and not s['verified']
+                if state=='reconnect_required':
+                    assert not (root/'data/channel_identity/fixture.json').exists()
                 assert not verified_destination(app) and 'private fixture' not in json.dumps(s)
         with patch('pipeline.channel_connection.check_remote',return_value={'channel_id':'UC'+'b'*22,'title':'Other'}):
             start_verification(app);wait();assert connection_status(app)['state']=='mismatch'

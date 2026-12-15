@@ -19,6 +19,8 @@ def promote(config, registry, queue, source, limit=5, days=None, discovery=None,
     Revalidate candidates against fresh channel discovery, then atomically promote
     only baseline rows. Existing job history is never reset or duplicated.
     """
+    from pipeline.local_source_policy import require_remote
+    require_remote(config)
     from pipeline.source_monitor import SourceMonitor
     from pipeline.youtube_discovery import YouTubeDiscoveryEngine
     from pipeline.lifecycle import admission

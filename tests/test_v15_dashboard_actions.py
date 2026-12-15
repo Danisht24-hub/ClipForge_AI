@@ -27,6 +27,9 @@ def literal(tree, name):
 JS = literal(source('dashboard_ux.py'), 'ACTION_JS')
 
 class FixtureMaster:
+    # This legacy transport fixture models the existing unmanaged installation.
+    # Authenticated workspaces are exercised separately by test_v17_workspaces.py.
+    workspace_auth=None
     token='fixture-token'
     message=''
     calls=[]

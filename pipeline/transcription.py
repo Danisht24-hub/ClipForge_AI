@@ -24,11 +24,15 @@ class Transcriber:
 
         print(f"[INFO] Loading Whisper model: {model_size}")
 
+        from pipeline.release_guard import restricted, model_cache
+        # Prefer an existing workspace-local model cache; otherwise use the
+        # setup-managed per-account cache. Legacy installations are unchanged.
+        cache = str(model_cache()) if restricted() and not Path('models').is_dir() else 'models'
         self.model = WhisperModel(
             model_size,
             device=device,
             compute_type=compute_type,
-            download_root="models",
+            download_root=cache,
             local_files_only=True
         )
 

@@ -257,6 +257,8 @@ class ProcessingScheduler:
     def run_once(self, force=False):
 
         result = SchedulerResult()
+        from pipeline.local_source_policy import local_only
+        if local_only(self.config): return result
 
         if not self.settings.get("enabled", False):
 

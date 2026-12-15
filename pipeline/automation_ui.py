@@ -9,7 +9,7 @@ import re
 import threading
 import uuid
 from pathlib import Path
-from urllib.parse import urlsplit,parse_qs
+from urllib.parse import urlsplit,parse_qs,unquote
 from contextlib import ExitStack
 import yaml
 from pipeline.application_lock import ApplicationLock
@@ -37,10 +37,62 @@ def channel_id(raw):
     value=raw.strip()
     if UC.fullmatch(value): return value
     u=urlsplit(value)
-    if u.scheme=='https' and u.hostname in ('www.youtube.com','youtube.com','m.youtube.com') and not u.username and not u.password and u.port is None and u.path.startswith('/channel/'):
-        value=u.path.strip('/').split('/')[-1]
-        if UC.fullmatch(value): return value
+    if u.scheme=='https' and u.netloc.lower() in ('www.youtube.com','youtube.com','m.youtube.com'):
+        parts=u.path.strip('/').split('/')
+        if len(parts) in (2,3) and parts[0]=='channel' and UC.fullmatch(parts[1]) and (len(parts)==2 or parts[2] in ('videos','streams','shorts','featured','playlists','community','about','live')):
+            return parts[1]
     raise ValueError('Enter a UC channel ID or https://www.youtube.com/channel/UC… URL')
+
+
+def source_reference(raw):
+    """Return a canonical ID or an exact handle/username lookup; no arbitrary URL fetches."""
+    value=raw.strip()
+    if not value or len(value)>1024: raise ValueError('Enter a YouTube channel URL or @handle.')
+    if value.startswith(('youtube.com/','www.youtube.com/','m.youtube.com/')): value='https://'+value
+    try: return 'id',channel_id(value)
+    except ValueError: pass
+    if value.startswith('@'):
+        parts=[value]
+    else:
+        u=urlsplit(value)
+        if u.scheme!='https' or u.netloc.lower() not in ('www.youtube.com','youtube.com','m.youtube.com'):
+            raise ValueError('Use a YouTube channel URL, not a video, playlist or external URL.')
+        parts=u.path.strip('/').split('/')
+        if parts[-1] in ('videos','streams','shorts','featured','playlists','community','about','live'): parts.pop()
+    if len(parts)==1 and parts[0].startswith('@'): kind='forHandle'; key=unquote(parts[0])
+    elif len(parts)==2 and parts[0]=='user': kind='forUsername'; key=unquote(parts[1])
+    else: raise ValueError('Use a UC channel link or @handle. Old /c/ aliases are ambiguous; copy the current @handle from YouTube.')
+    body=key[1:] if kind=='forHandle' else key
+    if not 1<=len(body)<=100 or not all(ch.isalnum() or ch in '._-·' for ch in body):
+        raise ValueError('Invalid YouTube handle or username.')
+    return kind,key
+
+
+def resolve_source_reference(app, raw):
+    kind,value=source_reference(raw)
+    if kind=='id': return value,None
+    # Read-only exact lookup, using this profile's already verified grant.
+    # No interactive browser and no saving a token from an unverified identity.
+    if not verified_destination(app): raise ValueError('Connect / verify this destination first, or use a UC channel URL.')
+    from pipeline.youtube_auth import YouTubeAuth
+    from pipeline.oauth_errors import describe, AuthFailure
+    yt=app.config.get('youtube',{})
+    class ReadOnlyAuth(YouTubeAuth):
+        def save_credentials(self,credentials): pass
+    api=None
+    try:
+        auth=ReadOnlyAuth(app.root/Path(yt.get('client_secrets','credentials/client_secrets.json')),app.root/Path(yt.get('token_path','credentials/token.json')))
+        api=auth.authenticate(interactive=False)
+        if auth.get_channel_info(api).get('channel_id')!=yt.get('expected_channel_id'):
+            raise AuthFailure('mismatch')
+        items=api.channels().list(part='id,snippet',**{kind:value}).execute().get('items',[])
+    except Exception as exc:
+        raise ValueError('Source channel lookup failed: '+describe(exc)[1]) from None
+    finally:
+        if api is not None and hasattr(api,'close'): api.close()
+    if not isinstance(items,list) or len(items)!=1 or not isinstance(items[0],dict) or not UC.fullmatch(str(items[0].get('id',''))):
+        raise ValueError('No unique matching YouTube channel. Check the handle or enter a UC channel URL.')
+    return items[0]['id'],str(items[0].get('snippet',{}).get('title') or '')[:100]
 
 
 def build_config(config,raw,verified):
@@ -108,6 +160,11 @@ def current_sources(app):
 def apply(app,raw):
     if not app.allow_control: raise ValueError('Dashboard controls disabled')
     action=raw.get('action');
+    from pipeline.privacy_consent import require
+    if action not in ('emergency_stop','cleanup_now','disable_source'):
+        require(app.config)
+    from pipeline.local_source_policy import local_only, require_remote
+    if action in ('save_source','save_discovery','backfill'): require_remote(app.config)
     if action=='oauth': return connect(app)
     if action=='check_oauth': return start_verification(app,interactive=False)
     if action=='emergency_stop':
@@ -122,7 +179,10 @@ def apply(app,raw):
         stack.enter_context(ApplicationLock(app.pub.get('worker_lock','database/publishing_worker.lock')))
         if getattr(app,'oauth_running',False): raise ValueError('Wait for the local Google authorization window to finish')
         c=copy.deepcopy(app.config); path,sources=current_sources(app); changed_sources=False
-        if action=='save_channel': c=build_config(c,raw,verified_destination(app))
+        if action=='enable_private_sources':
+            from pipeline.local_source_policy import enable_private_sources
+            enable_private_sources(app.root,c,raw.get('confirm_private_sources')=='yes')
+        elif action=='save_channel': c=build_config(c,raw,verified_destination(app))
         elif action=='save_lifecycle':
             from pipeline.lifecycle import settings, schedule_enabled
             schedule=raw.get('schedule')=='yes'; cleanup=raw.get('cleanup')=='yes'
@@ -132,6 +192,7 @@ def apply(app,raw):
             if cleanup and raw.get('confirm_cleanup')!='yes': raise ValueError('Confirm verified media deletion.')
             c['lifecycle']=dict(schedule=schedule,cleanup=cleanup,protect=raw.get('protect')=='yes',
                 publish_times=[x.strip() for x in raw.get('publish_times','10:00,14:00,18:00').split(',')],
+                publish_timezone=raw.get('publish_timezone',c.get('lifecycle',{}).get('publish_timezone','Asia/Kolkata')),
                 backlog_days=bounded(raw,'backlog_days',1,7,7),min_free_gb=bounded(raw,'min_free_gb',1,1000,20),
                 max_media_gb=bounded(raw,'max_media_gb',1,1000,30),schedule_channel=cid if schedule else None,
                 scheduled_uploads_per_day=bounded(raw,'scheduled_uploads_per_day',1,20,10),
@@ -173,6 +234,10 @@ def apply(app,raw):
             opts['default_music']='__auto__' if name=='__auto__' else str(scoped(j.assets/'music',name,AUDIO)) if name else ''
             opts['default_music_volume']=gain
         elif action=='save_source':
+            resolved,title=resolve_source_reference(app,raw.get('source_channel',''))
+            raw=dict(raw,source_channel=resolved)
+            if not raw.get('source_id','').strip(): raw['source_id']='yt_'+resolved
+            if not raw.get('source_name','').strip(): raw['source_name']=title or resolved
             s,t=source_entry(raw)
             edit=raw.get('editing_source','')
             if edit and edit!=s['id']: raise ValueError('Source ID cannot be changed while editing; add a new source instead')
@@ -193,6 +258,22 @@ def apply(app,raw):
             # Rebinding an existing source ID could invalidate historical source authorization.
             if old and (old[0].get('channel_id')!=s['channel_id']): raise ValueError('Use a new source ID for a different source channel')
             sources['sources']=[s if x['id']==s['id'] else x for x in sources['sources']] if old else sources['sources']+[s]
+            # Retain explicit framing preference, not the normalized auto fallback.
+            requested=raw.get('layout','auto')
+            if requested not in ('auto','blurred_background','smart_crop','center_crop','original','gaming_split'):
+                raise ValueError('Invalid source layout.')
+            t['requested_layout']=requested
+            opts=c.setdefault('editing_v12',{})
+            if 'facecam_present' in raw:  # old clients must not clear an existing setting
+                regions=opts.setdefault('verified_facecams',{})
+                if raw.get('verified_facecam')=='yes':
+                    if s['category']!='gaming': raise ValueError('Verified webcam requires a gaming source.')
+                    from pipeline.creative_editor import region
+                    box=region(raw.get('facecam',''))
+                    if box[2]>.5 or box[3]>.6: raise ValueError('Use a small webcam region, not a gameplay region.')
+                    regions[s['id']]=list(box)
+                else: regions.pop(s['id'],None)
+                opts['allow_verified_facecam']=bool(regions)
             c.setdefault('creator_source_templates',{})[s['id']]=t; changed_sources=True
         elif action=='disable_source':
             found=False
@@ -204,12 +285,16 @@ def apply(app,raw):
             if raw.get('confirm_start')!='yes': raise ValueError('Explicit workflow confirmation required')
             cid=c.get('youtube',{}).get('expected_channel_id')
             if not cid or verified_destination(app)!=cid: raise ValueError('Verify destination channel first')
-            if not any(s.get('enabled') and s.get('reuse_authorized') for s in sources['sources']): raise ValueError('Add an enabled authorized source first')
+            if not local_only(c) and not any(s.get('enabled') and s.get('reuse_authorized') for s in sources['sources']): raise ValueError('Add an enabled authorized source first')
             if c.get('automation_policy',{}).get('enabled') is not True: raise ValueError('Save channel settings first')
             c.setdefault('source_monitor',{})['enabled']=True
             c.setdefault('processing',{}).update(enabled=True,auto_enqueue=True,auto_process=True)
             c.setdefault('orchestrator',{})['enabled']=True
             c['orchestrator'].setdefault('services',{}).update(source_monitor=True,processing_scheduler=True,processing_worker=True,publishing_handoff=True,publishing_worker=c['publishing'].get('auto_upload') is True)
+            if local_only(c):
+                c['source_monitor']['enabled']=False
+                c['processing'].update(enabled=False,auto_enqueue=False,auto_process=False)
+                c['orchestrator']['services'].update(source_monitor=False,processing_scheduler=False,processing_worker=False,publishing_handoff=False)
         elif action=='emergency_stop':
             c.setdefault('source_monitor',{})['enabled']=False
             c.setdefault('processing',{}).update(enabled=False,auto_enqueue=False,auto_process=False)
@@ -233,6 +318,7 @@ def apply(app,raw):
                 else: path.write_bytes(previous)
             raise
         refresh(app,c)
+        if action=='enable_private_sources': return 'Authorized YouTube-source controls restored. Add sources below. Workflow remains stopped and uploads paused; existing settings and records retained.'
         return 'Saved. '+('Use Start configured orchestrator on the dashboard to launch.' if action=='enable_workflow' else 'Automation settings updated; no uploads were initiated by this action.')
 
 
@@ -248,7 +334,7 @@ def handle(app,handler):
     if not hmac.compare_digest(raw.get('token',''),app.token): raise ValueError('Invalid confirmation token')
     action=raw.get('action','')
     from urllib.parse import urlencode
-    anchors={'save_channel':'destination','oauth':'destination','check_oauth':'destination','save_source':'sources','disable_source':'sources','save_music':'music','save_discovery':'sources','enable_workflow':'workflow','emergency_stop':'workflow','save_lifecycle':'storage','cleanup_now':'storage','backfill':'backfill'}
+    anchors={'save_channel':'destination','oauth':'destination','check_oauth':'destination','enable_private_sources':'sources','save_source':'sources','disable_source':'sources','save_music':'music','save_discovery':'sources','enable_workflow':'workflow','emergency_stop':'workflow','save_lifecycle':'storage','cleanup_now':'storage','backfill':'backfill'}
     handler.setup_redirect='/automation-setup#'+anchors.get(action,'destination')
     if action=='save_source' and SID.fullmatch(raw.get('source_id','')):
         handler.setup_redirect='/automation-setup?'+urlencode({'edit':raw['source_id']})+'#sources'
@@ -286,7 +372,9 @@ def page(app,query=None):
     query=query or {}; edit=query.get('edit',[''])[0]
     old=next((x for x in data['sources'] if x['id']==edit),{})
     tmpl=app.config.get('creator_source_templates',{}).get(edit,{})
-    draft=dict(source_id=old.get('id',''),source_name=old.get('name',''),source_channel=old.get('channel_id') or old.get('channel_url',''),source_category=old.get('category',p.get('category','general')),layout=tmpl.get('layout','auto'),max_clips=old.get('max_clips',3),clip_min=tmpl.get('min_duration',30),clip_max=tmpl.get('max_duration',60),source_min=old.get('min_duration_seconds',120),source_max=old.get('max_duration_seconds',14400),check_interval=old.get('check_interval_seconds',300),music='__off__' if tmpl.get('music_disabled') else tmpl.get('music',''),music_volume=tmpl.get('music_volume',.06),brand=tmpl.get('brand',''),outro=tmpl.get('outro',''),source_credit=old.get('source_credit') or '',reuse_authorized='yes' if old.get('reuse_authorized') else '',enabled='yes' if old.get('enabled') else '',editing_source=edit if old else '')
+    draft=dict(source_id=old.get('id',''),source_name=old.get('name',''),source_channel=old.get('channel_id') or old.get('channel_url',''),source_category=old.get('category',p.get('category','general')),layout=tmpl.get('requested_layout',tmpl.get('layout','auto')),max_clips=old.get('max_clips',3),clip_min=tmpl.get('min_duration',30),clip_max=tmpl.get('max_duration',60),source_min=old.get('min_duration_seconds',120),source_max=old.get('max_duration_seconds',14400),check_interval=old.get('check_interval_seconds',300),music='__off__' if tmpl.get('music_disabled') else tmpl.get('music',''),music_volume=tmpl.get('music_volume',.06),brand=tmpl.get('brand',''),outro=tmpl.get('outro',''),source_credit=old.get('source_credit') or '',reuse_authorized='yes' if old.get('reuse_authorized') else '',enabled='yes' if old.get('enabled') else '',editing_source=edit if old else '')
+    facecam=app.config.get('editing_v12',{}).get('verified_facecams',{}).get(edit)
+    draft.update(verified_facecam='yes' if facecam else '',facecam=','.join(map(str,facecam)) if facecam else '0.02,0.02,0.28,0.28')
     if query.get('draft')==['1'] and getattr(app,'source_draft',None): draft.update(app.source_draft)
     def val(k): return draft[k]
     def tick(k): return ' checked' if val(k)=='yes' else ''
@@ -299,16 +387,16 @@ def page(app,query=None):
     library='<div class="cf-music-grid">'+''.join(f'<article><strong>{e(row["title"])}</strong><small>{e(row["mood"])} · {e(row["bpm"])} BPM · original instrumental</small><audio controls preload="none" src="/studio-editor-music?{e(urlencode({"name":row["file"]}))}"></audio></article>' for row in tracks)+'</div>' if tracks else '<p>No built-in audio found.</p>'
     music_section='<section id="music"><h2>Background music</h2><p>Optional channel-wide track. Upload music you have rights to in <a href="/studio#assets">Creator Studio → Music library</a>. Choose a quiet gain (0.06 = 6% amplitude); speech automatically ducks the music. Source overrides take priority. No track means original audio only. Automatic rotation selects only the bundled original instrumentals. Speech ducking and fades are built in.</p>'+music_form+'<h3>Built-in audio previews</h3>'+library+'</section>'
     channel=form('save_channel',inp('channel_name','Channel name',p.get('channel_name',''))+inp('channel_id','YouTube channel ID',yt.get('expected_channel_id',''))+select('category','Default niche',CATEGORIES,p.get('category','general'))+inp('language','Transcription language (en, hi, auto, etc.)',p.get('language','en'))+select('made_for_kids','Made for kids?',('no','yes'),'yes' if yt.get('made_for_kids') is True else 'no')+inp('hashtags','Default hashtags',p.get('hashtags',''))+inp('description','Description suffix',p.get('description',''))+select('mode','Mode',MODES,p.get('mode','review'))+inp('min_duration','Minimum content duration (seconds)',p.get('min_duration',30),'number','min="30" max="120" required')+inp('max_duration','Maximum content duration (seconds)',p.get('max_duration',60),'number','min="30" max="120" required')+inp('daily','Daily upload limit',pub.get('max_uploads_per_day',3),'number','min="1" max="20" required')+inp('interval','Minimum hours between uploads',pub.get('upload_interval_hours',4),'number','min="1" max="168" required')+'<label><input type="checkbox" name="confirm_upload" value="yes"> I explicitly authorize automated uploads to the verified channel.</label><label><input type="checkbox" name="confirm_public" value="yes"> I authorize PUBLIC publishing without per-video approval, including existing eligible approved queue items.</label>'+button('Save channel settings'))
-    source=form('save_source',f'<input type="hidden" name="editing_source" value="{e(val("editing_source"))}">'+inp('source_id','Local source ID',val('source_id'),attrs='required pattern="[A-Za-z0-9_-]+" maxlength="48"'+(' readonly' if val('editing_source') else ''))+inp('source_name','Source display name',val('source_name'),attrs='required')+inp('source_channel','Source UC ID / youtube.com/channel/UC… URL',val('source_channel'),attrs='required')+select('source_category','Source category',CATEGORIES,val('source_category'))+select('layout','Editing layout',('auto','blurred_background','smart_crop','center_crop','original'),val('layout'))+'<small>Intelligent editing selects safe framing for automatic clips.</small>'+inp('max_clips','Maximum clips per video',val('max_clips'),'number','min="1" max="10"')+inp('clip_min','Minimum clip seconds',val('clip_min'),'number','min="30" max="120"')+inp('clip_max','Maximum clip seconds',val('clip_max'),'number','min="30" max="120"')+inp('source_min','Minimum source video length (seconds)',val('source_min'),'number','min="30" max="14400"')+inp('source_max','Maximum source video length (seconds)',val('source_max'),'number','min="30" max="86400"')+inp('check_interval','Monitoring interval seconds',val('check_interval'),'number','min="60" max="86400"')+asset('music','Licensed background music','music',AUDIO,val('music'),(('__off__','No music for this source'),))+inp('music_volume','Music gain (0–0.30)',val('music_volume'),'number','min="0" max=".3" step=".01"')+asset('brand','Channel brand kit','brands',{'.json'},val('brand'))+asset('outro','Custom licensed outro','outros',MEDIA,val('outro'))+inp('source_credit','Source credit',val('source_credit'))+f'<label><input type="checkbox" name="reuse_authorized" value="yes"{tick("reuse_authorized")}> I own or have explicit permission to reuse this content.</label><label><input type="checkbox" name="enabled" value="yes"{tick("enabled")}> Enable source</label>'+button('Save / update source'))
+    source=form('save_source',f'<input type="hidden" name="editing_source" value="{e(val("editing_source"))}">'+inp('source_id','Local source ID (optional; generated from channel ID)',val('source_id'),attrs='pattern="[A-Za-z0-9_-]+" maxlength="48"'+(' readonly' if val('editing_source') else ''))+inp('source_name','Source display name (optional)',val('source_name'))+inp('source_channel','YouTube source channel link / @handle / UC ID',val('source_channel'),attrs='required placeholder="https://www.youtube.com/@channel"')+select('source_category','Source category',CATEGORIES,val('source_category'))+select('layout','Editing layout',('auto','blurred_background','smart_crop','center_crop','original','gaming_split'),val('layout'))+'<small>Intelligent editing preserves full-frame footage when content is ambiguous. Gaming split requires a verified webcam region and stable detected face.</small><input type="hidden" name="facecam_present" value="yes">'+inp('facecam','Gaming webcam x,y,w,h (normalized fractions)',val('facecam'))+f'<label><input type="checkbox" name="verified_facecam" value="yes"{tick("verified_facecam")}> I checked the webcam region on this source. Use facecam above gameplay only if stable gameplay and webcam are detected.</label>'+inp('max_clips','Maximum clips per video',val('max_clips'),'number','min="1" max="10"')+inp('clip_min','Minimum clip seconds',val('clip_min'),'number','min="30" max="120"')+inp('clip_max','Maximum clip seconds',val('clip_max'),'number','min="30" max="120"')+inp('source_min','Minimum source video length (seconds)',val('source_min'),'number','min="30" max="14400"')+inp('source_max','Maximum source video length (seconds)',val('source_max'),'number','min="30" max="86400"')+inp('check_interval','Monitoring interval seconds',val('check_interval'),'number','min="60" max="86400"')+asset('music','Licensed background music','music',AUDIO,val('music'),(('__off__','No music for this source'),))+inp('music_volume','Music gain (0–0.30)',val('music_volume'),'number','min="0" max=".3" step=".01"')+asset('brand','Channel brand kit','brands',{'.json'},val('brand'))+asset('outro','Custom licensed outro','outros',MEDIA,val('outro'))+inp('source_credit','Source credit',val('source_credit'))+f'<label><input type="checkbox" name="reuse_authorized" value="yes"{tick("reuse_authorized")}> I have the content rights and applicable YouTube/platform permission to acquire, edit and republish these videos.</label><label><input type="checkbox" name="enabled" value="yes"{tick("enabled")}> Enable source</label>'+button('Save / update source'))
     from urllib.parse import quote
     rows=''.join('<tr><td>'+e(s['id'])+'</td><td>'+e(s['name'])+'</td><td>'+e(s.get('channel_id'))+'</td><td>'+e(s.get('category'))+'</td><td>'+('Enabled' if s.get('enabled') else 'Disabled')+' / '+('Authorized' if s.get('reuse_authorized') else 'Not authorized')+'</td><td><a class="cf-button" href="/automation-setup?edit='+quote(s['id'],safe='')+'#sources">Edit</a> '+form('disable_source',f'<input type="hidden" name="source_id" value="{e(s["id"])}">'+button('Disable / revoke'))+'</td></tr>' for s in data['sources'])
     choices=''.join(f'<option value="{e(s["id"])}">{e(s["name"])} ({e(s["id"])})</option>' for s in data['sources'] if s.get('enabled') and s.get('reuse_authorized'))
     backfill_section='<section id="backfill"><h2>5 · Historical content backfill</h2><p>Stop all workers first. Release previously baselined videos from an authorized source after fresh eligibility checks. New videos retain higher processing priority. Existing jobs, skipped and processed videos are not reset. This can lead to public scheduled uploads under the current automation settings.</p>'+form('backfill','<label>Authorized source<select name="source_id" required>'+choices+'</select></label>'+select('backfill_window','History window',('latest','7_days'),'latest')+inp('backfill_limit','Maximum historical videos',5,'number','min="1" max="10" required')+'<label><input type="checkbox" name="confirm_backfill" value="yes" required> I authorize processing these existing videos and publishing under my saved settings.</label>'+button('Queue historical videos'))+'<small>Only already registered baseline videos returned by current discovery are eligible. Start automation afterward. Repeating this action may select additional remaining baseline videos.</small></section>'
-    from pipeline.lifecycle import settings,storage_stats,IST,utc,backlog_status,scheduled_upload_limits
+    from pipeline.lifecycle import settings,storage_stats,schedule_zone,utc,backlog_status,scheduled_upload_limits
     from pipeline.upload_recovery import UploadRecoveryManager
     lc=settings(app.config); stats=storage_stats(app.config)
     def check(name,label,checked=False): return f'<label><input type="checkbox" name="{name}" value="yes" {"checked" if checked else ""}> {e(label)}</label>'
-    lifecycle=form('save_lifecycle',check('protect','Pause automatic processing at storage limits',lc['protect'])+inp('min_free_gb','Minimum free disk (GiB)',lc['min_free_gb'],'number','min="1" max="1000"')+inp('max_media_gb','Media budget (GiB)',lc['max_media_gb'],'number','min="1" max="1000"')+check('cleanup','Remove verified uploaded automatic media',lc['cleanup'])+check('confirm_cleanup','I authorize irreversible deletion of verified automatic media and safe abandoned attempt files')+check('schedule','Schedule future public releases on YouTube',lc['schedule'])+inp('publish_times','Publishing times in IST (comma-separated HH:MM)',','.join(lc['publish_times']))+inp('backlog_days','Scheduling window (days)',lc['backlog_days'],'number','min="1" max="7"')+inp('scheduled_uploads_per_day','Scheduled-mode upload limit (rolling 24 hours)',app.config.get('lifecycle',{}).get('scheduled_uploads_per_day',10),'number','min="1" max="20" required')+inp('scheduled_upload_interval_minutes','Scheduled-mode minutes between uploads',app.config.get('lifecycle',{}).get('scheduled_upload_interval_minutes',5),'number','min="1" max="10080" required')+check('confirm_schedule','I authorize YouTube to publish scheduled videos while my computer is off')+button('Save storage & schedule'))
+    lifecycle=form('save_lifecycle',check('protect','Pause automatic processing at storage limits',lc['protect'])+inp('min_free_gb','Minimum free disk (GiB)',lc['min_free_gb'],'number','min="1" max="1000"')+inp('max_media_gb','Media budget (GiB)',lc['max_media_gb'],'number','min="1" max="1000"')+check('cleanup','Remove verified uploaded automatic media',lc['cleanup'])+check('confirm_cleanup','I authorize irreversible deletion of verified automatic media and safe abandoned attempt files')+check('schedule','Schedule future public releases on YouTube',lc['schedule'])+inp('publish_times','Publishing times (comma-separated local HH:MM)',','.join(lc['publish_times']))+inp('publish_timezone','Publishing timezone (IANA, e.g. Asia/Kolkata or UTC)',app.config.get('lifecycle',{}).get('publish_timezone','Asia/Kolkata'))+ '<small>Changes affect new reservations only; previously scheduled releases keep their original UTC time. DST gaps are skipped and repeated times occur once.</small>'+inp('backlog_days','Scheduling window (days)',lc['backlog_days'],'number','min="1" max="7"')+inp('scheduled_uploads_per_day','Scheduled-mode upload limit (rolling 24 hours)',app.config.get('lifecycle',{}).get('scheduled_uploads_per_day',10),'number','min="1" max="20" required')+inp('scheduled_upload_interval_minutes','Scheduled-mode minutes between uploads',app.config.get('lifecycle',{}).get('scheduled_upload_interval_minutes',5),'number','min="1" max="10080" required')+check('confirm_schedule','I authorize YouTube to publish scheduled videos while my computer is off')+button('Save storage & schedule'))
     recovery=UploadRecoveryManager(app.queue.database_path)
     coverage=backlog_status(app.config,recovery.get_states(),yt.get("expected_channel_id"))
     rates=scheduled_upload_limits(app.config)
@@ -316,6 +404,15 @@ def page(app,query=None):
     for row in recovery.get_states():
         if row.get('publish_at') and row.get('destination_channel_id')==yt.get('expected_channel_id'):
             slots.append((utc(row['publish_at']),row))
-    schedule_rows=''.join(f'<tr><td>{e(r["queue_id"])}</td><td>{e(dt.astimezone(IST).strftime("%d %b %Y %H:%M IST"))}</td><td>{e(r["state"])} / {e("confirmed" if r.get("schedule_confirmed") else "unconfirmed")}</td><td>{e(r.get("youtube_video_id") or "—")}</td></tr>' for dt,r in sorted(slots,key=lambda x:x[0])[-100:])
+    schedule_rows=''.join(f'<tr><td>{e(r["queue_id"])}</td><td>{e(dt.astimezone(schedule_zone(app.config)).strftime("%d %b %Y %H:%M %Z"))}</td><td>{e(r["state"])} / {e("confirmed" if r.get("schedule_confirmed") else "unconfirmed")}</td><td>{e(r.get("youtube_video_id") or "—")}</td></tr>' for dt,r in sorted(slots,key=lambda x:x[0])[-100:])
     storage_section=f'<section id="storage"><h2>4 · Storage &amp; scheduled publication</h2><p>Tracked media: {e(stats["media_gb"])} GiB · minimum available across media drives: {e(stats["free_gb"])} GiB.</p><p>Cleanup removes verified uploaded automatic workspace clips and matching archives after YouTube confirms processing. It also removes settled source/audio media and old abandoned, unreferenced attempts; active jobs, valid retry checkpoints, review clips, manual assets and unresolved uploads are retained. Limits pause new processing and check active processing periodically; they are not filesystem quotas.</p>{lifecycle}{form("cleanup_now",check("confirm_cleanup","Run verified cleanup now")+button("Clean up now (workers stopped)"))}<p>Scheduling uses private uploads with a future YouTube publication time. Effective scheduled-mode transport limit: {e(rates[0])} uploads per rolling 24 hours, {e(rates[1])} minutes apart. Save the new fields explicitly to change the old limits. Local backlog: {e(coverage["confirmed"])} confirmed / {e(coverage["target"])} eligible slots; {e(coverage["open"])} open, {e(coverage["unconfirmed"])} reserved but unconfirmed. Expired unresolved reservations: {e(coverage["missed_unconfirmed"])}. These require reconciliation, not blind reupload. Stopping ClipForge does NOT cancel already scheduled YouTube publications; manage them in YouTube Studio.</p><table><tr><th>Queue ID</th><th>Reserved time</th><th>Local upload state</th><th>YouTube ID</th></tr>{schedule_rows}</table><small>Reservations are not proof of public visibility. Verify upcoming releases in YouTube Studio.</small></section>'
-    return f'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Automation setup</title><style>:root{{color-scheme:dark}}body{{font:15px system-ui;background:#0a101c;color:#e7edf8;max-width:1100px;margin:auto;padding:24px}}section{{background:#142035;border:1px solid #30445e;padding:20px;border-radius:12px;margin:16px 0}}label{{display:block;margin:10px 0}}input,select,button{{font:inherit;padding:8px;border:1px solid #536987;border-radius:6px;background:#0e192a;color:#fff}}input:not([type=checkbox]),select{{display:block;width:min(95%,540px)}}button{{background:#245e70;cursor:pointer}}section>form{{max-width:100%}}#destination>form:first-of-type,#sources>form:last-of-type,#storage>form:first-of-type,#music>form{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:6px 22px;align-items:end}}#destination>form:first-of-type>button,#sources>form:last-of-type>button,#storage>form:first-of-type>button,#music>form>button{{justify-self:start}}#sources>form:last-of-type>small{{grid-column:1/-1}}input:not([type=checkbox]),select{{width:100%;max-width:100%}}#sources table{{margin:16px 0}}#sources form{{display:inline-block}}#sources>form{{display:block}}#sources td form{{margin:3px}}a{{color:#8dc8ff}}td{{padding:8px}}table{{width:100%}}small{{color:#a7b9cf}}</style><body><h1>Automation &amp; channel management</h1><nav><a href="/">Dashboard</a> · <a href="/studio">Creator Studio</a> · <a href="/automation-setup">Refresh</a></nav><p class="cf-notice" role="status">{e(getattr(app,'setup_message',''))}</p><section id="destination"><h2>1 · Publishing destination</h2><p>Active profile: {e(app.channel)}. The channel ID is locked once saved to protect existing queue ownership. Public mode publishes eligible clips directly to YouTube; check your existing approved queue first.</p>{channel}<p>OAuth: {e(connection_status(app)['message'])}</p>{form('check_oauth',button('Check saved connection'))}{form('oauth',button('Connect / verify YouTube account'))}<small>Place a Google OAuth desktop client JSON at the configured credential path before connecting. The local consent flow opens in a separate browser tab; no secrets are shown here.</small></section><section id="sources"><h2>2 · Authorized sources ({len(data["sources"])})</h2><p>Add multiple authorized sources with unique IDs. Existing sources stay saved. Stop this profile before editing.</p><p><a class="cf-button" href="/automation-setup#sources">+ Add another source</a></p><table><tr><th>ID</th><th>Name</th><th>Channel</th><th>Niche</th><th>Enabled / authorized</th><th>Action</th></tr>{rows}</table>{discovery_form}<h3>{"Edit saved source" if val("editing_source") else "Add source"}</h3>{source}</section>{music_section}<section id="workflow"><h2>3 · Activate automation</h2><p>Review: generate and queue only. Approved private: upload approved clips privately. Automatic private: newly handed-off authorized clips are auto-approved; duplicates still require review. Automatic public: eligible clips are uploaded publicly without per-clip approval; duplicate review and authorization gates remain active.</p>{form('enable_workflow','<label><input type="checkbox" name="confirm_start" value="yes"> Enable configured monitoring and processing.</label>'+button('Enable workflow'))}<p>After enabling, use the main dashboard Start button. Initial monitoring establishes a baseline; only new eligible videos are processed.</p>{form('emergency_stop',button('Emergency stop &amp; disable automation'))}<small>Stops the dashboard-owned process and disables future work. Stop independently launched Task Scheduler instances separately.</small></section>{storage_section}{backfill_section}</body></html>'''
+    from pipeline.local_source_policy import local_only, MESSAGE
+    source_section=('<section id="sources"><h2>2 · Local source files</h2><p>'+e(MESSAGE)+'</p><p><a href="/studio">Open Creator Studio to import a video</a></p></section>') if local_only(app.config) else f'''<section id="sources"><h2>2 · Authorized sources ({len(data["sources"])})</h2><p>Add multiple authorized sources with unique IDs. Existing sources stay saved. Stop this profile before editing.</p><p><a class="cf-button" href="/automation-setup#sources">+ Add another source</a></p><table><tr><th>ID</th><th>Name</th><th>Channel</th><th>Niche</th><th>Enabled / authorized</th><th>Action</th></tr>{rows}</table>{discovery_form}<h3>{"Edit saved source" if val("editing_source") else "Add source"}</h3>{source}</section>'''
+    if local_only(app.config):
+        from pipeline.release_guard import restricted
+        backfill_section=''
+        if not restricted() and not restricted(app.root) and app.config.get('source_acquisition')=='local_only':
+            source_section='<section id="sources"><h2>2 · Sources</h2><p>This profile was enrolled in local-file-only mode. That mode disables channel monitoring, URL input and backfill. The original authorized YouTube-source workflow is available in this private development installation.</p>'+form('enable_private_sources','<label><input type="checkbox" name="confirm_private_sources" value="yes" required> I have rights and applicable platform permission for automated acquisition and reuse; I understand this development mode is not a public-release approval.</label>'+button('Enable authorized YouTube sources'))+'<small>Stop the profile and acknowledge the privacy notice first. This restores source controls with the workflow stopped and uploads paused. Existing destination, publishing mode, rates, schedules, files, queues and tokens stay intact. Add sources, enable the workflow and resume explicitly.</small><p><a href="/studio">Import local video in Creator Studio</a></p></section>'
+    else:
+        source_section=source_section.replace('Add multiple authorized sources with unique IDs.','Paste a YouTube channel link or @handle; channel ID and name can be generated automatically. Add multiple authorized sources with unique IDs.')
+    return f'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Automation setup</title><style>:root{{color-scheme:dark}}body{{font:15px system-ui;background:#0a101c;color:#e7edf8;max-width:1100px;margin:auto;padding:24px}}section{{background:#142035;border:1px solid #30445e;padding:20px;border-radius:12px;margin:16px 0}}label{{display:block;margin:10px 0}}input,select,button{{font:inherit;padding:8px;border:1px solid #536987;border-radius:6px;background:#0e192a;color:#fff}}input:not([type=checkbox]),select{{display:block;width:min(95%,540px)}}button{{background:#245e70;cursor:pointer}}section>form{{max-width:100%}}#destination>form:first-of-type,#sources>form:last-of-type,#storage>form:first-of-type,#music>form{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:6px 22px;align-items:end}}#destination>form:first-of-type>button,#sources>form:last-of-type>button,#storage>form:first-of-type>button,#music>form>button{{justify-self:start}}#sources>form:last-of-type>small{{grid-column:1/-1}}input:not([type=checkbox]),select{{width:100%;max-width:100%}}#sources table{{margin:16px 0}}#sources form{{display:inline-block}}#sources>form{{display:block}}#sources td form{{margin:3px}}a{{color:#8dc8ff}}td{{padding:8px}}table{{width:100%}}small{{color:#a7b9cf}}</style><body><h1>Automation &amp; channel management</h1><nav><a href="/">Dashboard</a> · <a href="/studio">Creator Studio</a> · <a href="/automation-setup">Refresh</a></nav><p class="cf-notice" role="status">{e(getattr(app,'setup_message',''))}</p><section id="destination"><h2>1 · Publishing destination</h2><p>Active profile: {e(app.channel)}. The channel ID is locked once saved to protect existing queue ownership. Public mode publishes eligible clips directly to YouTube; check your existing approved queue first.</p>{channel}<p>OAuth: {e(connection_status(app)['message'])}</p>{form('check_oauth',button('Check saved connection'))}{form('oauth',button('Connect / verify YouTube account'))}<small>New channels reuse the valid desktop OAuth client from <code>credentials/client_secrets.json</code> in this installation when you click Connect, if their own client file is missing. Each channel must authorize separately; tokens are never copied. For a first-time installation, save the Desktop app JSON there or at <code>{e(yt.get("client_secrets","credentials/client_secrets.json"))}</code>. The local consent flow opens in your browser. No secrets are shown here.</small></section>{source_section}{music_section}<section id="workflow"><h2>3 · Activate automation</h2><p>Review: generate and queue only. Approved private: upload approved clips privately. Automatic private: newly handed-off authorized clips are auto-approved; duplicates still require review. Automatic public: eligible clips are uploaded publicly without per-clip approval; duplicate review and authorization gates remain active.</p>{form('enable_workflow','<label><input type="checkbox" name="confirm_start" value="yes"> Enable configured monitoring and processing.</label>'+button('Enable workflow'))}<p>After enabling, use the main dashboard Start button. Initial monitoring establishes a baseline; only new eligible videos are processed automatically. Use Historical content backfill to queue eligible existing videos.</p>{form('emergency_stop',button('Emergency stop &amp; disable automation'))}<small>Stops the dashboard-owned process and disables future work. Stop independently launched Task Scheduler instances separately.</small></section>{storage_section}{backfill_section}</body></html>'''

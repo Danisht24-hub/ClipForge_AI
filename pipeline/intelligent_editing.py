@@ -10,8 +10,8 @@ from pathlib import Path
 VERSION = '1.2.0-alpha'
 EVIDENCE_VERSION = 1
 CUES = {
-    'sports': r'\b(tennis|basketball|football|soccer|cricket|boxing|wrestling|wwe|wrestlemania|manchester united|man united|on the court|real life sport)\b',
-    'irl': r'\b(irl|in real life|vlog|travel|street interview|in person|meet and greet)\b',
+    'sports': r'\b(tennis|basketball|football|soccer|cricket|boxing|wrestling|wwe|wrestlemania|cheese rolling|cheese rolling race|manchester united|man united|on the court|real life sport)\b',
+    'irl': r'\b(irl|in real life|vlog|travel|street interview|walking tour|travel vlog|in person|meet and greet)\b',
     'podcast': r'\b(podcast|podcast episode|long form conversation|talk show|interview with)\b',
     'gaming': r'\b(gameplay|gaming|minecraft|fortnite|roblox|valorant|counter strike|call of duty|gta|video game|ea sports fc|fifa)\b',
     'reaction': r'\b(reacts? to|reaction video|watching a video)\b',
@@ -133,6 +133,20 @@ def source_classification(config,source,text):
             and config.get('editing_v12',{}).get('niche')=='podcast'
             and not any(re.search(CUES[k],str(source.get('title','')).lower()) for k in ('gaming','irl','reaction','sports'))):
         return {'category':'podcast','confidence':'medium','reason':'verified configured podcast source; full-frame layout'}
+    # A broad source label (e.g. gaming) describes a channel, not every
+    # individual segment. Accept only unambiguous explicit format cues here,
+    # never place names, generic sports words or conflicting titles.
+    if cls['confidence']=='low' and cls.get('reason')=='uncertain or conflicting evidence':
+        t=re.sub(r'[_–—-]', ' ', str(source.get('title') or '').lower())
+        x=re.sub(r'[_–—-]', ' ', str(text or '').lower())
+        if not any(re.search(p,t) for p in CUES.values()):
+            candidates={k for k,p in CUES.items() if re.search(p,x)}
+            explicit={'sports':r'\b(cheese rolling|on the court|real life sport)\b',
+                      'irl':r'\b(street interview|walking tour|travel vlog|meet and greet)\b'}
+            if len(candidates)==1:
+                kind=next(iter(candidates))
+                if kind in explicit and re.search(explicit[kind],x) and config.get('editing_v12',{}).get('niche','mixed') in ('gaming','mixed'):
+                    return {'category':kind,'confidence':'medium','reason':'explicit segment format cue; full-frame layout'}
     return cls
 
 
@@ -144,7 +158,8 @@ def decide(config, path, highlight):
     kind=cls['category']; mode='original' if visual['vertical'] else 'blurred_background'; region=None
     # A face alone is not proof of a webcam. Require a user-confirmed layout for
     # this source AND explicit gameplay metadata AND stable corner detection.
-    if kind=='gaming' and cls['confidence']=='high' and opts.get('allow_verified_facecam') is True:
+    requested=config.get('creator_source_templates',{}).get(source.get('source_id'),{}).get('requested_layout','auto')
+    if kind=='gaming' and cls['confidence']=='high' and requested in ('auto','gaming_split') and opts.get('allow_verified_facecam') is True:
         sid=source.get('source_id'); trusted=opts.get('verified_facecams',{}).get(sid)
         if trusted:
             from pipeline.creative_editor import region as validate_region
@@ -160,8 +175,12 @@ def decide(config, path, highlight):
     # Wide IRL sports must keep the action, not chase the nearest face.
     # Single-speaker podcasts can use existing YuNet tracking; ambiguous groups
     # fall back to full-frame. This is not speaker diarization.
-    if kind in ('podcast','irl') and cls['confidence']=='high' and not visual['vertical']:
+    if kind=='irl' and cls['confidence']=='high' and not visual['vertical']:
         mode='smart_crop'
+    # Honor a saved source layout, without destructive crops on ambiguous footage.
+    if requested in ('blurred_background','original') and mode!='gaming_split': mode=requested
+    if requested in ('smart_crop','center_crop') and kind in ('podcast','irl') and cls['confidence']=='high' and not visual['vertical']:
+        mode=requested
     expected=opts.get('niche','mixed')
     matched=(expected=='mixed' or (expected=='gaming' and kind in ('gaming','sports','irl','reaction')) or (expected=='podcast' and kind=='podcast'))
     words=len(re.findall(r'\b\w+\b',str(highlight.get('transcript',''))))
@@ -276,7 +295,8 @@ def render(config,video_path,transcript,highlight,output_directory):
     s=dict(c.get('creator_job') or normalize({'category':'general','layout':'blurred_background'}))
     s.update(layout=decision['layout'],captions=True); s.pop('facecam',None); s.pop('auto_facecam',None)
     if decision['facecam']: s['facecam']=decision['facecam']
-    # Duration policy applies to the content itself; omit automatic outros.
+    # Content must still satisfy the minimum before adding a licensed outro.
+    outro,brand=s.get('outro'),s.get('brand')
     opts=c['editing_v12']
     from pipeline.music_library import select
     track, gain, provenance = None, 0, None
@@ -322,8 +342,32 @@ def render(config,video_path,transcript,highlight,output_directory):
         except Exception:
             decision['review_reasons'].append('background music rendering failed')
         finally: temp.unlink(missing_ok=True)
+    branding={'applied':False}
+    if outro or brand:
+        from pipeline.creative_editor import finish,probe_duration
+        path=Path(result['video']); temp=path.with_name(path.stem+'.outro.tmp.mp4')
+        try:
+            if not outro:
+                from pipeline.creator_brand import build_outro
+                directory=Path(output_directory)/'brand'; directory.mkdir(parents=True,exist_ok=True)
+                outro=str(build_outro(Path(brand),directory,c['video']))
+            duration=probe_duration(outro)
+            content_duration=probe_duration(path)
+            if not .1<=duration<=10: raise ValueError('Invalid outro duration')
+            finish(path,temp,{'outro':str(outro)},c['video'])
+            final_duration=probe_duration(temp)
+            if abs(final_duration-content_duration-duration)>.5: raise ValueError('Unexpected outro output duration')
+            from pipeline.automation_policy import verify_media
+            if c.get('_automation_clip_range'):
+                lo,hi=c['_automation_clip_range']; verify_media(temp,lo,hi+10,vertical=True)
+            temp.replace(path)
+            result['rendered_duration']=final_duration
+            branding={'applied':True,'asset':Path(outro).name,'duration':duration}
+        except Exception:
+            decision['review_reasons'].append('configured outro rendering failed')
+        finally: temp.unlink(missing_ok=True)
     if opts.get('require_manual_review') is True: decision['review_reasons'].append('manual review configured')
-    evidence=dict(version=EVIDENCE_VERSION,channel=c.get('publishing',{}).get('channel_id','default'),source_url=source.get('url'),sha256=digest(result['video']),decision=decision,output_visual=output_visual,output_audio=audio,music=music,actual_layout=result['layout'],passed=not decision['review_reasons'])
+    evidence=dict(version=EVIDENCE_VERSION,channel=c.get('publishing',{}).get('channel_id','default'),source_url=source.get('url'),sha256=digest(result['video']),decision=decision,output_visual=output_visual,output_audio=audio,music=music,branding=branding,actual_layout=result['layout'],passed=not decision['review_reasons'])
     path=evidence_path(result['video']); tmp=path.with_suffix('.tmp'); tmp.write_text(json.dumps(evidence,indent=2),encoding='utf-8'); tmp.replace(path)
     result['editing_evidence']=evidence; return result
 
@@ -335,9 +379,12 @@ def eligible(config,clip):
     if opts.get('pause_uploads',True): return False
     try:
         path=Path(clip['video_path']); evidence=json.loads(evidence_path(path).read_text(encoding='utf-8'))
+        if not clip.get('source_url'):
+            from pipeline.publishing_authorization import PublishingAuthorization
+            if evidence.get('local_human_review') is not True or not PublishingAuthorization(config).verify(clip)[0]: return False
         return (evidence.get('version')==EVIDENCE_VERSION and evidence.get('passed') is True
                 and evidence.get('channel')==clip.get('channel_id',config.get('publishing',{}).get('channel_id','default'))
-                and evidence.get('source_url')==clip.get('source_url') and bool(clip.get('source_url'))
+                and (evidence.get('source_url')==clip.get('source_url') or (not evidence.get('source_url') and not clip.get('source_url')))
                 and evidence.get('sha256')==clip.get('video_hash',evidence.get('sha256'))==digest(path))
     except (OSError,ValueError,TypeError,KeyError): return False
 

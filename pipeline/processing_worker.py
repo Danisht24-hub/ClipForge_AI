@@ -36,6 +36,10 @@ class ProcessingWorker:
 
             self.config = yaml.safe_load(file)
 
+        from pipeline.privacy_consent import require
+        require(self.config)
+        from pipeline.local_source_policy import require_remote
+        require_remote(self.config)
         self.settings = self.config.get(
             "processing", {}
         )

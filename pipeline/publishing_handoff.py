@@ -407,6 +407,8 @@ class PublishingHandoff:
     def run_once(self, limit=100):
 
         result = HandoffResult()
+        from pipeline.local_source_policy import local_only
+        if local_only(self.config): return result
 
         if not self.publishing.get(
             "enabled", False

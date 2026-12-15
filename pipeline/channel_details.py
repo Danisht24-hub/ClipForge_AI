@@ -36,7 +36,7 @@ def details(app):
         monitoring=app.source.get('enabled') is True,processing=app.proc.get('enabled') is True and app.proc.get('auto_process') is True,
         automation_enabled=app.orch.get('enabled') is True,auto_upload=app.pub.get('auto_upload') is True,
         min_clip=p.get('min_duration',30),max_clip=p.get('max_duration',60),language=p.get('language','en'),
-        schedule=lc.get('schedule',False),publish_times=lc.get('publish_times',[]),backlog_days=lc.get('backlog_days'),
+        schedule=lc.get('schedule',False),publish_times=lc.get('publish_times',[]),publish_timezone=c.get('lifecycle',{}).get('publish_timezone','Asia/Kolkata'),backlog_days=lc.get('backlog_days'),
         scheduled_upload_limit=rates[0],scheduled_upload_interval_minutes=rates[1],
         media_gib=cached[2],shared_media_used_gib=cached[3],media_budget_gib=lc.get('max_media_gb'),min_free_gib=lc.get('min_free_gb'),
         shared_media_budget_gib=opts.get('shared_media_gb',30),cleanup=lc.get('cleanup',False),protect=lc.get('protect',False),

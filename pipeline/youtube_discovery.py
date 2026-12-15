@@ -239,6 +239,8 @@ class YouTubeDiscoveryEngine:
     # ==========================================
 
     def _extract_tab(self, channel_url):
+        from pipeline.release_guard import require_legacy
+        require_legacy()
 
         options = {
 

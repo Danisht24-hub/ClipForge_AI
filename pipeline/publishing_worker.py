@@ -41,6 +41,8 @@ class PublishingWorker:
 
     def __init__(self, config):
 
+        from pipeline.privacy_consent import require
+        require(config)
         self.config = config
 
         self.publishing_config = config.get(
@@ -393,6 +395,18 @@ class PublishingWorker:
         return (str(path), self.youtube_config.get('expected_channel_id'), stamp)
 
     def connect_youtube(self):
+        # This gate also runs for remote cleanup, which can precede upload-gate checks.
+        from pipeline.privacy_consent import allowed
+        cfg=getattr(self,'config',{})
+        if not allowed(cfg): return 'auth_error'
+        path=getattr(self,'live_config_path',None)
+        if path is not None:
+            import yaml
+            try:
+                live=yaml.safe_load(path.read_text(encoding='utf-8-sig'))
+                if not allowed(live): return 'auth_error'
+                if any(live.get('youtube',{}).get(k)!=cfg.get('youtube',{}).get(k) for k in ('expected_channel_id','token_path','client_secrets')): return 'auth_error'
+            except (OSError,ValueError,TypeError,AttributeError,yaml.YAMLError): return 'auth_error'
         # This gate runs before reserving new uploads and also for remote cleanup.
         # Local review and local retention remain independent of authentication.
         if not hasattr(self, '_connection_backoff'):
@@ -424,10 +438,16 @@ class PublishingWorker:
 
     def refresh_upload_gate(self):
         path=getattr(self,'live_config_path',None)
-        if path is None: return True
+        from pipeline.privacy_consent import allowed
+        from pipeline.local_source_policy import local_only
+        cfg=getattr(self,'config',{})
+        if path is None: return allowed(cfg)
         import yaml
         try:
             current=yaml.safe_load(path.read_text(encoding='utf-8-sig'))
+            from pipeline.privacy_consent import allowed
+            if not allowed(current) or local_only(current)!=local_only(cfg): return False
+            if any(current.get('youtube',{}).get(k)!=cfg.get('youtube',{}).get(k) for k in ('token_path','client_secrets')): return False
             if current.get('youtube',{}).get('expected_channel_id')!=self.youtube_config.get('expected_channel_id'):
                 return False
             if current.get('publishing',{}).get('auto_upload') is not True or current.get('publishing',{}).get('enabled') is not True: return False
@@ -465,6 +485,8 @@ class PublishingWorker:
                 return 0
         if cfg.get('publishing',{}).get('enabled') is not True:
             return 0
+        from pipeline.local_source_policy import local_only
+        if local_only(cfg): return 0
         from pipeline.backlog_quality import promote_pending
         return promote_pending(cfg,self.queue,self.recovery,self.logger)
 

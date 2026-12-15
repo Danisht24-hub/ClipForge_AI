@@ -26,6 +26,7 @@ def main():
             p=create_profile(root,'fixture','UC'+'b'*22,base);cfg=read_config(p)
             token=Path(cfg['youtube']['token_path']);token.parent.mkdir(parents=True);token.write_text('FIXTURE_SECRET')
             client=Path(cfg['youtube']['client_secrets']);client.write_text('CLIENT_SECRET')
+            playlist=token.with_name('playlist_token.json');playlist.write_text('PLAYLIST_SECRET')
             with patch('pipeline.master_dashboard.start_verification',return_value='offline fixture'):
                 m=Master(root,port_range())
                 try:
@@ -51,7 +52,7 @@ def main():
                         link.unlink()
                     a.verified_channel=cfg['youtube']['expected_channel_id']
                     action('privacy_disconnect',confirm='yes',disconnect_name='fixture')
-                    assert not token.exists() and not receipt.exists() and client.read_text()=='CLIENT_SECRET'
+                    assert not token.exists() and not playlist.exists() and not receipt.exists() and client.read_text()=='CLIENT_SECRET'
                     assert default.read_text()=='DEFAULT_SECRET' and a.verified_channel is None and a.config['editing_v12']['pause_uploads']
                     assert Path(cfg['publishing']['database_path']).exists() and 'fixture' in m.apps
                     action('privacy_disconnect',confirm='yes',disconnect_name='fixture')

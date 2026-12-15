@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from pipeline.publishing_queue import PublishingQueue
 from pipeline.application_lock import ApplicationLock
+from pipeline.api_data_retention import current, prune
 
 
 class PerformanceAnalytics:
@@ -31,6 +32,9 @@ class PerformanceAnalytics:
             return self._fetch_locked(youtube)
 
     def _fetch_locked(self, youtube=None):
+        from pipeline.privacy_consent import require
+        require(self.config)
+        prune(self.config, now=datetime.now(timezone.utc))
         if not self.expected: raise ValueError('Configure the expected destination channel first.')
         if youtube is None:
             from pipeline.youtube_uploader import YouTubeUploader
@@ -66,17 +70,19 @@ class PerformanceAnalytics:
             missing+=len(ids)-len(seen)
         return {'observed':total,'missing_or_wrong_channel':missing}
 
-    def report(self):
+    def report(self, config=None):
+        # Do not expose cached authorized data after withdrawal. Keep only raw
+        # YouTube counters, not calculated engagement or growth metrics.
+        from pipeline.privacy_consent import allowed
+        if not allowed(self.config if config is None else config): return []
+        now=datetime.now(timezone.utc)
         with self.queue.connect() as c:
-            rows=c.execute('''SELECT a.*,q.title,q.category,q.highlight_score FROM analytics_snapshots a
+            rows=c.execute('''SELECT a.*,q.title FROM analytics_snapshots a
                 JOIN publishing_queue q ON q.id=a.queue_id AND q.youtube_video_id=a.video_id
-                WHERE q.channel_id=? AND a.id=(SELECT MAX(id) FROM analytics_snapshots b WHERE b.queue_id=a.queue_id AND b.video_id=a.video_id)
-                ORDER BY a.id DESC''',(self.channel,)).fetchall()
-            out=[]
+                WHERE q.channel_id=? ORDER BY a.id DESC''',(self.channel,)).fetchall()
+            out=[]; seen=set()
             for row in rows:
-                item=dict(row); prev=c.execute('SELECT views,observed_at FROM analytics_snapshots WHERE queue_id=? AND video_id=? AND id<? ORDER BY id DESC LIMIT 1',(item['queue_id'],item['video_id'],item['id'])).fetchone()
-                item['view_delta']=item['views']-prev['views'] if prev and item['views'] is not None and prev['views'] is not None else None
-                item['previous_observed_at']=prev['observed_at'] if prev else None
-                item['interaction_rate']=round(100*(item['likes']+item['comments'])/item['views'],2) if item['views'] and item['likes'] is not None and item['comments'] is not None else None
-                out.append(item)
+                key=(row['queue_id'], row['video_id'])
+                if key in seen or not current(row['observed_at'], now): continue
+                seen.add(key); out.append(dict(row))
         return out

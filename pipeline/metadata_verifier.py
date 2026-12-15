@@ -58,6 +58,8 @@ class MetadataVerifier:
         )
 
     def extract_metadata(self, video_url):
+        from pipeline.release_guard import require_legacy
+        require_legacy()
 
         options = {
             "quiet": True,

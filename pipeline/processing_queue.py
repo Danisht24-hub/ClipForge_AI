@@ -1011,11 +1011,9 @@ class ProcessingQueue:
 
         now = self.clock()
 
-        cutoff = (
-            now - timedelta(
-                seconds=stale_after_seconds
-            )
-        ).isoformat()
+        if now.utcoffset() is None:
+            raise ValueError("Recovery clock must be timezone-aware.")
+        cutoff = now - timedelta(seconds=stale_after_seconds)
 
         recovered = []
 
@@ -1030,16 +1028,18 @@ class ProcessingQueue:
 
                 WHERE status = 'running'
 
-                  AND COALESCE(
-                      heartbeat_at,
-                      started_at,
-                      updated_at
-                  ) <= ?
-                """,
-                (cutoff,)
+                """
             ).fetchall()
 
             for row in rows:
+                # ISO timestamp strings with different offsets do not sort in
+                # chronological order. Unknown/future leases remain protected.
+                try:
+                    stamp = datetime.fromisoformat(row["heartbeat_at"] or row["started_at"] or row["updated_at"])
+                    if stamp.utcoffset() is None or stamp > cutoff:
+                        continue
+                except (ValueError, TypeError, OverflowError):
+                    continue
 
                 if row["attempts"] < row["max_attempts"]:
 

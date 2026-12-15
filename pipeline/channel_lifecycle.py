@@ -79,17 +79,9 @@ def recover_abandoned(root,c):
     from pipeline.processing_queue import ProcessingQueue
     from pipeline.processing_scheduler import ProcessingScheduler
     from pipeline.source_registry import SourceRegistry
-    from datetime import datetime, timezone, timedelta
     timeout=int(p.get('stale_job_timeout_seconds',180))
     if timeout<1: raise ValueError('Invalid stale job timeout')
-    # Do not interpret malformed or timezone-naive heartbeat data as abandoned.
-    cutoff=datetime.now(timezone.utc)-timedelta(seconds=timeout)
-    for state,heartbeat,start,updated in rows(path,'processing_jobs',['status','heartbeat_at','started_at','updated_at']):
-        if state!='running': continue
-        try:
-            stamp=datetime.fromisoformat(heartbeat or start or updated)
-            if stamp.tzinfo is None or stamp>cutoff: return []
-        except (ValueError,TypeError): return []
+    # Each lease is checked independently by ProcessingQueue; unknown or fresh leases are retained.
     q=ProcessingQueue(path)
     recovered=q.recover_stale_jobs(stale_after_seconds=timeout,
         retry_delay_seconds=int(p.get('retry_delay_seconds',60)),

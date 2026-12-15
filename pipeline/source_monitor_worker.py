@@ -18,6 +18,10 @@ class SourceMonitorWorker:
 
     def __init__(self, config):
 
+        from pipeline.privacy_consent import require
+        require(config)
+        from pipeline.local_source_policy import require_remote
+        require_remote(config)
         self.config = config
 
         self.settings = config.get(

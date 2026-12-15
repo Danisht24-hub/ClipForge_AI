@@ -132,6 +132,10 @@ class PublishingQueue:
                 )
             """)
 
+            connection.execute("""CREATE TABLE IF NOT EXISTS local_source_receipts (
+                queue_id INTEGER PRIMARY KEY, channel_id TEXT NOT NULL,
+                clip_hash TEXT NOT NULL, source_receipt TEXT NOT NULL
+            )""")
             connection.execute("""
                 CREATE INDEX IF NOT EXISTS idx_queue_status
                 ON publishing_queue(status)
@@ -188,6 +192,12 @@ class PublishingQueue:
         )
 
         now = self.timestamp()
+        local_receipt = metadata.get('_local_source_receipt')
+        if local_receipt is not None:
+            from pipeline.local_source_policy import valid
+            if not valid(local_receipt) or metadata.get('source_url'):
+                raise ValueError('Invalid local source receipt')
+            auto_approve=False
 
         status = (
             "approved"
@@ -265,6 +275,9 @@ class PublishingQueue:
             ))
 
             inserted = cursor.rowcount == 1
+            if inserted and local_receipt is not None:
+                connection.execute('INSERT INTO local_source_receipts VALUES (?,?,?,?)',
+                    (cursor.lastrowid,channel_id,video_hash,json.dumps(local_receipt)))
 
         return inserted
 

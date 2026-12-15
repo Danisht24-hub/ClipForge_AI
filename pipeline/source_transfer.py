@@ -67,6 +67,8 @@ def transfer(root, origin, destination, selection, mode, snapshot):
     writes, no active extra monitoring is created. Retry an identical staged
     copy by selecting Move again with a fresh source snapshot.
     """
+    from pipeline.local_source_policy import require_remote
+    require_remote(destination)
     if mode not in ('copy','move'):
         raise ValueError('Choose Copy or Move')
     a, src, before = load(root, origin)

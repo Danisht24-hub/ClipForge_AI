@@ -4,6 +4,10 @@ import re
 import socket
 
 MESSAGES = {
+    'worker_active': 'Stop the affected profile and its independent publishing worker before connecting. Then retry.',
+    'client_setup_required': 'Desktop OAuth client missing. Save your Google Cloud Desktop app client as credentials/client_secrets.json in this installation, or at the profile credential path shown in Automation Setup. Then connect again.',
+    'client_setup_invalid': 'Desktop OAuth client configuration is invalid or unsafe. Use a Google Cloud Desktop app client JSON, not a saved token or Web application client. Check the local credential path shown in Automation Setup.',
+    'credential_storage_error': 'Saved authorization could not be safely read or written. Use the original Windows account, check credential permissions, and reconnect only after resolving the storage problem.',
     'reconnect_required': 'Reconnection required: saved Google authorization expired or was revoked. Stop this profile, then Connect / verify YouTube account.',
     'not_connected': 'No saved usable authorization. Stop this profile, then Connect / verify YouTube account.',
     'oauth_config_error': 'Google OAuth configuration or permissions need attention. Check the desktop client and requested scopes.',

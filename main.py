@@ -318,6 +318,12 @@ class ClipForgeAI:
     source_url=None
     ):
 
+        from pipeline.privacy_consent import require
+        require(self.config)
+        from pipeline.local_source_policy import local_only, require_remote, verify_input
+        if local_only(self.config) or self.config.get('_local_source_receipt') is not None:
+            if source_url: raise ValueError('A local source receipt cannot authorize remote input.')
+            verify_input(video_path,self.config.get('_local_source_receipt'))
         # Optional category templates for existing automated jobs; absent by default.
         if not self.config.get("creator_job"):
             preset=self.config.get("creator_templates", {}).get(category)
@@ -545,13 +551,13 @@ class ClipForgeAI:
                 results.append(render(self.config,video_path,transcript,h,output_directory))
         else:
             results = editor.render_all(
-
+    
                 video_path,
-
+    
                 transcript,
-
+    
                 highlights,
-
+    
                 output_directory
             )
 
@@ -604,6 +610,8 @@ class ClipForgeAI:
             rendered_by_rank = {clip["rank"]: clip for clip in results}
             for item in publishing_metadata:
                 item["source_url"] = source_url
+                if local_only(self.config) or self.config.get('_local_source_receipt') is not None:
+                    item['_local_source_receipt']=self.config['_local_source_receipt']
                 policy=self.config.get("automation_policy",{})
                 tags=[t for t in policy.get("hashtags","").split() if t.startswith("#") and len(t)<=60]
                 if self.config.get("_automation_clip_range"):
@@ -686,7 +694,7 @@ class ClipForgeAI:
                     "channel_id", "default"
                 ),
 
-                auto_approve=publishing_config.get(
+                auto_approve=not local_only(self.config) and publishing_config.get(
                     "auto_approve", False
                 )
             )
@@ -907,12 +915,17 @@ def main():
         action="store_true"
     )
 
+    parser.add_argument("--config", default="config.yaml")
     args = parser.parse_args()
 
     if args.max_clips < 1:
         parser.error("--max-clips must be positive")
 
-    app = ClipForgeAI()
+    app = ClipForgeAI(args.config)
+    from pipeline.privacy_consent import require
+    from pipeline.local_source_policy import local_only, MESSAGE
+    require(app.config)
+    if local_only(app.config): parser.error(MESSAGE + " Use Creator Studio for isolated import and rights confirmation.")
 
     video_path = args.input
     source_credit = args.source_credit

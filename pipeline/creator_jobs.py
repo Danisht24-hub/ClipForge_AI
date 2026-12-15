@@ -91,6 +91,8 @@ class CreatorJobs:
         with self.submit_lock:
             return self._submit(raw,upload)
     def _submit(self,raw,upload=None):
+        from pipeline.privacy_consent import require
+        require(self.config)
         if any(p.poll() is None and read_json(self.job(jid)/'state.json')['status'] in ('pending','running') for jid,p in self.processes.items()): raise ValueError('Another creator job is running.')
         if raw.get('authorized')!='yes': raise ValueError('Confirm rights to process and reuse the input and any music/branding.')
         if hashlib.sha256(self.config_path.read_bytes()).hexdigest()!=self.config_hash: raise ValueError('Configuration changed; restart dashboard before submitting.')
@@ -100,8 +102,14 @@ class CreatorJobs:
         orch.release()
         guard=ApplicationLock(self.lock)
         if not guard.acquire(): raise ValueError('Another creator job is running.')
+        work=None; launched=False
         try:
+            from pipeline.local_source_policy import local_only, require_remote, receipt, verify_input
+            restricted=local_only(self.config)
             kind=raw.get('source_type','local'); parent=None; local=None; url=None
+            if kind=='youtube': require_remote(self.config)
+            if restricted and kind in ('local','upload') and raw.get('local_origin')!='yes':
+                raise ValueError('Confirm the video was lawfully supplied as a local file, not acquired through unauthorized platform downloading.')
             if kind=='local': local=scoped(self.raw,raw.get('local',''),MEDIA); name=local.name
             elif kind=='youtube': url=youtube_url(raw.get('url','')); name=url.split('=')[-1]
             elif kind=='upload' and upload is not None and upload.filename:
@@ -110,6 +118,10 @@ class CreatorJobs:
             elif kind=='regenerate':
                 parent=self.job(raw.get('parent','')); old=read_json(parent/'job.json'); name=old['name']; url=old.get('url'); local=scoped(parent,'input'+old['input_suffix'],MEDIA)
             else: raise ValueError('Select a video source')
+            with_receipt=restricted or (parent is not None and old.get('local_source_receipt') is not None) or (kind in ('local','upload') and raw.get('local_origin')=='yes')
+            if with_receipt and parent:
+                if url: raise ValueError('A local file receipt cannot authorize a remote source.')
+                verify_input(local,old.get('local_source_receipt'))
             manual=None
             if 'manual_start' in raw or 'manual_end' in raw:
                 if parent is None: raise ValueError('Manual editing requires a completed source job')
@@ -129,6 +141,14 @@ class CreatorJobs:
             if settings.get('brand'): settings['brand']=str(scoped(self.assets/'brands',settings['brand'],{'.json'}))
             jid=uuid.uuid4().hex; work=self.base/jid; work.mkdir()
             suffix=local.suffix.lower() if local else Path(name).suffix.lower() if kind=='upload' else '.mp4'
+            if with_receipt:
+                # Reject empty inputs and reserve room for the isolated working copy.
+                from pipeline.storage_planning import headroom
+                if local: size=local.stat().st_size
+                else:
+                    upload.file.seek(0,2); size=upload.file.tell(); upload.file.seek(0)
+                if not 0<size<=shutil.disk_usage(work).free-64*1024**2 or size>headroom(self.config):
+                    work.rmdir(); raise ValueError('Input is empty or insufficient protected storage for import.')
             if local: shutil.copy2(local,work/('input'+suffix))
             elif kind=='upload':
                 with (work/('input'+suffix)).open('wb') as f: shutil.copyfileobj(upload.file,f,1024*1024)
@@ -138,6 +158,12 @@ class CreatorJobs:
                     for folder in ('audio','transcripts','visual_cache'):
                         if (parent/folder).is_dir(): shutil.copytree(parent/folder,work/folder)
             spec=dict(name=name,url=url,input_suffix=suffix,settings=settings,config_hash=self.config_hash,auto_category=raw.get('category','auto')=='auto',auto_layout=raw.get('layout','auto')=='auto',transcription=self.config.get('transcription'),queue=(raw.get('queue')=='yes' and manual is None),parent=parent.name if parent else None,manual=manual)
+            if with_receipt:
+                spec['local_source_receipt']=old['local_source_receipt'] if parent else receipt(work/('input'+suffix))
+                verify_input(work/('input'+suffix),spec['local_source_receipt'])
+                expected=raw.get('expected_input_hash')
+                if expected is not None and (kind!='local' or expected!=spec['local_source_receipt']['sha256']):
+                    raise ValueError('Authorized inbox file changed during import.')
             write_json(work/'job.json',spec); write_json(work/'state.json',{'status':'pending','clips':[]})
             # Worker acquires the same lock after this request releases it.
             try:
@@ -145,8 +171,13 @@ class CreatorJobs:
             except OSError:
                 write_json(work/'state.json',{'status':'failed','clips':[],'error':'Worker could not start'})
                 raise
+            launched=True
             self.processes[jid]=p
             return jid
+        except BaseException:
+            if work is not None and work.is_dir() and not launched and not (work/'state.json').exists():
+                shutil.rmtree(work)
+            raise
         finally: guard.release()
     def preview(self,jid,index):
         state=read_json(self.job(jid)/'state.json');
@@ -158,6 +189,8 @@ class CreatorJobs:
 def run_job(config_path,jid):
     jobs=CreatorJobs(Path.cwd(),config_path); work=jobs.job(jid); spec=read_json(work/'job.json'); state=work/'state.json'
     try:
+        from pipeline.privacy_consent import require
+        require(jobs.config)
         # Worker can be launched before the request releases the lock.
         if spec.get('config_hash')!=jobs.config_hash: raise ValueError('Configuration changed since submission')
         lock=ApplicationLock(jobs.lock)
@@ -175,6 +208,11 @@ def run_job(config_path,jid):
                 from pipeline.creator_edit import Cancelled
                 if not spec['queue'] and (work/'cancel.requested').exists(): raise Cancelled('Cancelled before preparing source')
                 path=work/('input'+spec['input_suffix']); url=spec.get('url')
+                from pipeline.local_source_policy import local_only, require_remote, verify_input
+                if url: require_remote(jobs.config)
+                if local_only(jobs.config) or spec.get('local_source_receipt') is not None:
+                    if url: raise ValueError('A local file receipt cannot authorize a remote source.')
+                    verify_input(path,spec.get('local_source_receipt'))
                 if not path.is_file() and url:
                     import yt_dlp
                     with yt_dlp.YoutubeDL({'quiet':True,'skip_download':True,'noplaylist':True}) as ydl: info=ydl.extract_info(url,download=False)
@@ -199,6 +237,10 @@ def run_job(config_path,jid):
                 from pipeline.creator_edit import VERSION,check_cancel
                 app=ClipForgeAI(config_path); s=spec['settings']; apply_settings(app.config,s)
                 app.version=VERSION
+                if local_only(jobs.config) or spec.get('local_source_receipt') is not None:
+                    from pipeline.storage_planning import require_downstream
+                    require_downstream(jobs.config,probe_duration(path),s['max_clips'])
+                    app.config['_local_source_receipt']=spec['local_source_receipt']
                 if not spec['queue']:
                     app.config['_creator_cancel_marker']=str(work/'cancel.requested')
                     check_cancel(app.config)

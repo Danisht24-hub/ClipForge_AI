@@ -8,23 +8,19 @@ from pathlib import Path
 from pipeline import channel_lifecycle as cl
 from pipeline.channel_connection import receipt_path
 
-NOTICE_VERSION = 'local-preview-2026-12-07-v1'
+from pipeline.privacy_consent import NOTICE_VERSION, accepted, allowed, acknowledge
 NOTICE = ('Local development preview: ClipForge stores source recordings, transcripts, clips, configuration, '
           'Google OAuth credentials, YouTube metadata, schedules, job history and optional analytics on this device. '
-          'Google handles sign-in. Authorized uploads send media and metadata to YouTube. Credentials are local JSON, '
-          'not an encrypted vault. Media cleanup is not full API-data erasure. Do not share credentials or backups. '
-          'No precise location is required. This notice is not the final public privacy policy.')
+          'Google handles sign-in. Authorized uploads send media and metadata to YouTube. Windows OAuth tokens are protected using the current Windows account after migration or save. New token writes on other operating systems use owner-only plaintext development files. Client configuration and old backups are separate. Media cleanup is not full API-data erasure. Do not share credentials or backups. '
+          'No precise location is required. New profiles need a current acknowledgement before operational activity. Withdrawing it blocks new operational work and pauses uploads; existing records and Google authorization remain until separately removed. Google schedules already confirmed are unaffected. Only process content you have rights and applicable platform permission to use. This notice is not the final public privacy policy.')
 
 
 def notice_status(c):
     p=c.get('privacy_notice',{})
-    if isinstance(p,dict) and p.get('version')==NOTICE_VERSION and isinstance(p.get('acknowledged_at'),str):
+    if accepted(c):
         return 'Local notice acknowledged · '+p['acknowledged_at'][:40]
+    if not allowed(c): return 'Privacy acknowledgement required before operation.'
     return 'Local notice not yet acknowledged (existing development automation unaffected).'
-
-
-def acknowledge(c):
-    c['privacy_notice']={'version':NOTICE_VERSION,'acknowledged_at':datetime.now(timezone.utc).isoformat(timespec='seconds')}
 
 
 def count(path,table):
@@ -67,6 +63,7 @@ def disconnect_paths(root,app,configs):
     token=safe_file(root,yt.get('token_path','credentials/token.json'))
     expected=root/'credentials'/'token.json' if name=='default' else root/'credentials'/'profiles'/name/'token.json'
     if token!=expected: raise ValueError('Custom token path; automatic local removal is not supported')
+    playlist=safe_file(root,token.with_name('playlist_token.json'))
     receipt=safe_file(root,receipt_path(app))
     for other,path in configs.items():
         c=cl.read_config(path)
@@ -74,10 +71,10 @@ def disconnect_paths(root,app,configs):
             # The current profile's token is the sole permitted reference.
             if other==name and value==yt.get('token_path','credentials/token.json'): continue
             q=cl.local_path(root,value)
-            if q in (token,receipt): raise ValueError('Credential or identity receipt referenced by another setting/profile')
-        if cl.local_path(root,c.get('youtube',{}).get('client_secrets','credentials/client_secrets.json'))==token:
+            if q in (token,playlist,receipt): raise ValueError('Credential or identity receipt referenced by another setting/profile')
+        if cl.local_path(root,c.get('youtube',{}).get('client_secrets','credentials/client_secrets.json')) in (token,playlist,receipt):
             raise ValueError('Token path overlaps OAuth client configuration')
-    return token,receipt
+    return token,playlist,receipt
 
 
 def panel(name,token,c):
@@ -88,7 +85,8 @@ def panel(name,token,c):
             '<p class="cf-privacy-status">'+e(notice_status(c))+'</p><p>Stop this profile before recording acknowledgement or disconnecting. Other local records are retained. '
             'For full local profile removal, use Channel lifecycle (where supported). '
             'To revoke Google access remotely, use <a href="https://myaccount.google.com/connections" target="_blank" rel="noopener noreferrer">Google Account connections</a>; '
-            'revocation can affect other accounts/profiles using the same grant. Local disconnect does not revoke Google access or cancel schedules.</p>'
+            'revocation can affect other accounts/profiles using the same grant. Local disconnect does not revoke Google access or cancel schedules. For explicit remote revocation and isolated profile erasure, close Master Control and use tools/privacy_revocation.py (see upgrade instructions).</p>'
             +form('privacy_ack','Acknowledge local notice','<label><input type="checkbox" name="confirm" value="yes" required> I read this local development notice.</label>')
+            +form('privacy_withdraw','Withdraw acknowledgement / require consent','<label><input type="checkbox" name="confirm" value="yes" required> Pause uploads and block new operational work until I acknowledge the current notice. Existing data and remote schedules remain.</label>')
             +form('privacy_inventory','View local record inventory')
-            +form('privacy_disconnect','Disconnect locally','<label>Type profile name ('+e(name)+')<input name="disconnect_name" required autocomplete="off"></label><label><input type="checkbox" name="confirm" value="yes" required> Pause uploads and remove this profile’s saved token and identity receipt. Keep existing records and remote schedules.</label>')+'</details>')
+            +form('privacy_disconnect','Disconnect locally','<label>Type profile name ('+e(name)+')<input name="disconnect_name" required autocomplete="off"></label><label><input type="checkbox" name="confirm" value="yes" required> Pause uploads and remove this profile’s saved upload/playlist tokens and identity receipt. Remove cached analytics as well; keep processing and publishing history and remote schedules.</label>')+'</details>')

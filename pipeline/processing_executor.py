@@ -69,6 +69,8 @@ def execute_job(
 
         config = yaml.safe_load(file)
 
+    from pipeline.local_source_policy import require_remote
+    require_remote(config)
     processing = config.get("processing", {})
 
     source_settings = config.get(

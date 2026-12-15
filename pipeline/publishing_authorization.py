@@ -14,6 +14,7 @@ class PublishingAuthorization:
 
     def __init__(self, config):
 
+        self.config = config
         settings = config.get(
             "source_monitor", {}
         )
@@ -91,6 +92,21 @@ class PublishingAuthorization:
 
     def verify(self, clip):
 
+        from pipeline.local_source_policy import local_only, valid
+        if local_only(self.config) or not clip.get("source_url"):
+            import json
+            from pipeline.publishing_queue import PublishingQueue
+            p=self.config.get("publishing", {})
+            if clip.get("source_url") or clip.get("channel_id")!=p.get("channel_id", "default"):
+                return False, "Local source or destination mismatch."
+            queue=PublishingQueue(p.get("database_path", "database/publishing_queue.db"))
+            with queue.connect() as conn:
+                r=conn.execute("SELECT * FROM local_source_receipts WHERE queue_id=?",(clip.get("id"),)).fetchone()
+            if not r or r["channel_id"]!=clip.get("channel_id") or r["clip_hash"]!=clip.get("video_hash"):
+                return False, "Local source receipt unavailable."
+            try: ok=valid(json.loads(r["source_receipt"]))
+            except (ValueError, TypeError): ok=False
+            return (True,None) if ok else (False,"Invalid local source receipt.")
         video_id = self.extract_video_id(
             clip.get("source_url")
         )

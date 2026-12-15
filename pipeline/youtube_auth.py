@@ -33,19 +33,12 @@ class YouTubeAuth:
 
     def save_credentials(self, credentials):
 
-        self.token_path.parent.mkdir(
-            parents=True,
-            exist_ok=True
-        )
-
-        temporary_path = self.token_path.with_suffix(".tmp")
-
-        temporary_path.write_text(
-            credentials.to_json(),
-            encoding="utf-8"
-        )
-
-        temporary_path.replace(self.token_path)
+        import json
+        from pipeline.token_store import save_token, TokenStorageError
+        try:
+            save_token(self.token_path, json.loads(credentials.to_json()))
+        except (OSError, TokenStorageError, ValueError) as exc:
+            raise AuthFailure('credential_storage_error') from None
 
         print("[AUTH] Authentication token saved")
 
@@ -53,18 +46,31 @@ class YouTubeAuth:
     # Authenticate
     # =====================================
 
-    def authenticate(self, interactive=True):
+    def authenticate(self, interactive=True, *, force_consent=False):
 
+        from pipeline.token_store import encrypted, read_token, windows, TokenStorageError
         credentials = None
+        legacy = False
 
-        if self.token_path.is_file():
+        if force_consent and not interactive:
+            raise AuthFailure('reconnect_required')
+
+        if self.token_path.is_file() and not force_consent:
 
             print("[AUTH] Loading existing credentials")
 
             try:
-                credentials = Credentials.from_authorized_user_file(
-                    str(self.token_path), self.SCOPES
-                )
+                if encrypted(self.token_path):
+                    credentials = Credentials.from_authorized_user_info(
+                        read_token(self.token_path), self.SCOPES
+                    )
+                else:
+                    legacy = windows()
+                    credentials = Credentials.from_authorized_user_file(
+                        str(self.token_path), self.SCOPES
+                    )
+            except (TokenStorageError, OSError):
+                raise AuthFailure('credential_storage_error') from None
             except (ValueError, TypeError, KeyError):
                 if not interactive:
                     raise AuthFailure('reconnect_required') from None
@@ -83,6 +89,7 @@ class YouTubeAuth:
                 credentials.refresh(Request())
 
                 self.save_credentials(credentials)
+                legacy = False
 
             except RefreshError as error:
                 state = refresh_state(error)
@@ -101,7 +108,7 @@ class YouTubeAuth:
 
             if not self.client_secrets.is_file():
 
-                raise AuthFailure('oauth_config_error')
+                raise AuthFailure('client_setup_required')
 
             print("[AUTH] Starting Google OAuth login")
 
@@ -113,9 +120,14 @@ class YouTubeAuth:
             credentials = flow.run_local_server(
                 port=0,
                 access_type="offline",
-                prompt="consent"
+                prompt="consent select_account",
+                timeout_seconds=180
             )
 
+            self.save_credentials(credentials)
+            legacy = False
+
+        if legacy and credentials.valid:
             self.save_credentials(credentials)
 
         self.credentials = credentials

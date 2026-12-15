@@ -1,4 +1,5 @@
 """Local-only dashboard; no credentials, session URIs or arbitrary file access."""
+import sqlite3
 import hmac
 import html
 import json
@@ -93,7 +94,7 @@ class Dashboard:
             'publishing_counts':dict(Counter(c['status'] for c in clips)),
             'jobs':[{k:j.get(k) for k in ('id','title','status','attempts','max_attempts','metadata_verified','detector')} for j in self.processing.get_jobs(limit=100)],
             'clips':[dict({k:c.get(k) for k in ('id','title','status','duration','category','youtube_video_id','highlight_score')},duplicate=duplicate_info.get(c['id'])) for c in reversed(clips[-100:])],
-            'analytics':[{k:r.get(k) for k in ('queue_id','title','views','likes','comments','view_delta','interaction_rate','observed_at','privacy')} for r in self.analytics.report()[:100]],
+            'analytics':[{k:r.get(k) for k in ('queue_id','title','views','likes','comments','observed_at','privacy')} for r in self.analytics.report(self.config)[:100]],
             'recorded_orchestrator_state':state.get('status','unknown'),
             'recorded_at':state.get('updated_at'),
             'services':{k:v.get('status','unknown') for k,v in state.get('services',{}).items()},
@@ -111,11 +112,14 @@ class Dashboard:
             if self.log: self.log.close(); self.log=None
 
     def start(self):
+        from pipeline.privacy_consent import require
+        require(self.config)
         if not self.allow_control: raise ValueError('Process controls are disabled')
         if self.original!=self.config_path.read_bytes(): raise ValueError('Configuration changed; restart dashboard before launching')
         if self.orch.get('enabled') is not True: raise ValueError('Orchestrator is disabled in configuration')
         with self.control_lock:
             self._cleanup_exited()
+            if getattr(self,'oauth_running',False) and getattr(self,'oauth_interactive',False): raise ValueError('Finish the Google consent flow before starting automation')
             if self.child: raise ValueError('Dashboard-owned process already running')
             lock=ApplicationLock(self.orch.get('instance_lock','database/orchestrator.lock'))
             if not lock.acquire(): raise ValueError('Another orchestrator is running')
@@ -204,17 +208,26 @@ class Dashboard:
                     quality_label='Quality passed' if evidence.get('passed') else '; '.join(evidence['decision']['review_reasons'])
                     quality_label+=' · '+str(evidence.get('actual_layout',''))
                     if not evidence.get('passed') and c['status']=='pending_review': buttons+=form('quality_review','Accept after preview',qid)
-                except (OSError,ValueError,KeyError,TypeError): quality_label='Legacy/no editing evidence — regenerate'
+                except (OSError,ValueError,KeyError,TypeError):
+                    quality_label='Legacy/no editing evidence — regenerate'
+                    clip=self.get_clip(qid)
+                    if not clip.get('source_url') and c['status']=='pending_review':
+                        from pipeline.publishing_authorization import PublishingAuthorization
+                        try: authorized=PublishingAuthorization(self.config).verify(clip)[0]
+                        except (OSError,ValueError,RuntimeError,sqlite3.Error): authorized=False
+                        if authorized:
+                            quality_label='Authorized local clip — preview and explicitly approve after quality checks'
+                            buttons+=form('quality_review','Accept local clip after preview',qid)
             if c['status']=='pending_review': buttons+=form('approve','Approve',qid)
             if c['status'] in ('pending_review','approved'): buttons+=form('reject','Reject',qid)
             if matches and not dup['reviewed']: buttons+=form('duplicate_review','Acknowledge match',qid)
             clips.append(f'<tr data-clip-row="{qid}"><td>{qid}</td><td>{e(c["title"])}<small>{e(c["category"])} · {e(c["duration"])}s</small></td><td>{e(c["status"])}</td><td>{e(match_label)}<small>{e(quality_label)}</small></td><td><a href="/preview?id={qid}">Preview MP4</a></td><td>{buttons}</td></tr>')
-        metrics=''.join('<tr>'+''.join(f'<td>{e(r[k])}</td>' for k in ('queue_id','title','views','likes','comments','view_delta','interaction_rate','observed_at'))+'</tr>' for r in s['analytics'])
+        metrics=''.join('<tr>'+''.join(f'<td>{e(r[k])}</td>' for k in ('queue_id','title','views','likes','comments','observed_at'))+'</tr>' for r in s['analytics'])
         controls=(form('start','Start configured orchestrator')+form('stop','Stop dashboard-owned process')) if self.allow_control else '<small>Process controls disabled; use --allow-control to enable.</small>'
         switches=' · '.join(f'{e(k.replace("_"," "))}: {"ON" if v else "OFF"}' for k,v in s['switches'].items())
         services=', '.join(f'{k}: {v}' for k,v in s['services'].items())
         return '''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ClipForge AI — Local dashboard</title><style>
-:root{color-scheme:dark}*{box-sizing:border-box}body{font:15px system-ui,sans-serif;background:#0a101c;color:#e7edf8;margin:0;padding:24px;max-width:1500px;margin-inline:auto}header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}h1{margin:0;font-size:27px;letter-spacing:-.5px}h2{font-size:17px;color:#c4d5f5}small{color:#9fb0cc;display:block;font-size:12px;margin-top:5px}section{background:#121b2b;border:1px solid #24324b;border-radius:12px;padding:18px;margin:16px 0;overflow:auto}.counts{display:flex;flex-wrap:wrap;gap:10px}.counts div{background:#1c2940;border-radius:8px;padding:12px;min-width:105px}.counts strong{font-size:21px;color:#95d9d2}table{width:100%;border-collapse:collapse;min-width:670px}th,td{text-align:left;vertical-align:top;padding:11px;border-bottom:1px solid #2b3850}th{color:#93abc9;font-size:12px;text-transform:uppercase}a{color:#8dc8f8}form{display:inline-block;margin:2px}button,.refresh{border:1px solid #4e6a9a;border-radius:6px;background:#233a60;color:white;padding:8px 12px;cursor:pointer;text-decoration:none;display:inline-block}.note{color:#d9c39a}p{line-height:1.5}</style></head><body>'''+f'<header><div><h1>ClipForge AI</h1><small>Local dashboard · channel {e(s["channel"])}</small></div><div><a class="refresh" href="/automation-setup">Channel &amp; automation setup</a> <a class="refresh" href="/automation-setup#storage">Storage &amp; scheduling</a> <a class="refresh" href="/studio">Custom Clipping Studio</a> <a class="refresh" href="/">Refresh</a></div></header><section><h2>Automation controls</h2><p>Automatic clips: minimum {max(30,int(self.config.get("automation_policy",{}).get("min_duration",30)))} seconds of source content.</p><p>{e(switches)}</p><p>Recorded orchestrator status: <b>{e(s["recorded_orchestrator_state"])}</b> · {e(s["recorded_at"])}<small>This is a persisted snapshot, not a live process check. Dashboard-owned process running: {e(s["dashboard_owned_process_running"])}.</small></p><p>{e(services)} · Free disk: {e(s["disk_free_gb"])} GB</p>{controls}<p class="note">{e(self.message)}</p><small>Approving or acknowledging a duplicate does not bypass source authorization, channel identity, private upload or retry safeguards.</small></section>'+counts('Source registry',s['source_counts'])+counts('Processing queue',s['processing_counts'])+counts('Publishing queue',s['publishing_counts'])+f'<section><h2>Processing jobs (up to 100)</h2><table><thead><tr><th>ID</th><th>Title</th><th>Status</th><th>Attempts</th><th>Detector</th><th>Verified</th></tr></thead><tbody>{jobs}</tbody></table></section><section><h2 id="clip-review">Clip review (latest 100)</h2><p role="status" class="note">{e(self.message)}</p><table><thead><tr><th>ID</th><th>Title</th><th>Status</th><th>Duplicate evidence</th><th>Preview</th><th>Actions</th></tr></thead><tbody>{"".join(clips)}</tbody></table></section><section><h2>Performance snapshots</h2><small>Data API counters; interaction rate = (likes + comments) / views × 100. Private video metrics may be zero or unavailable.</small><table><thead><tr><th>ID</th><th>Title</th><th>Views</th><th>Likes</th><th>Comments</th><th>View change</th><th>Interaction %</th><th>Observed UTC</th></tr></thead><tbody>{metrics}</tbody></table></section><small>Local-only development alpha · No remote access supported</small></body></html>'
+:root{color-scheme:dark}*{box-sizing:border-box}body{font:15px system-ui,sans-serif;background:#0a101c;color:#e7edf8;margin:0;padding:24px;max-width:1500px;margin-inline:auto}header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}h1{margin:0;font-size:27px;letter-spacing:-.5px}h2{font-size:17px;color:#c4d5f5}small{color:#9fb0cc;display:block;font-size:12px;margin-top:5px}section{background:#121b2b;border:1px solid #24324b;border-radius:12px;padding:18px;margin:16px 0;overflow:auto}.counts{display:flex;flex-wrap:wrap;gap:10px}.counts div{background:#1c2940;border-radius:8px;padding:12px;min-width:105px}.counts strong{font-size:21px;color:#95d9d2}table{width:100%;border-collapse:collapse;min-width:670px}th,td{text-align:left;vertical-align:top;padding:11px;border-bottom:1px solid #2b3850}th{color:#93abc9;font-size:12px;text-transform:uppercase}a{color:#8dc8f8}form{display:inline-block;margin:2px}button,.refresh{border:1px solid #4e6a9a;border-radius:6px;background:#233a60;color:white;padding:8px 12px;cursor:pointer;text-decoration:none;display:inline-block}.note{color:#d9c39a}p{line-height:1.5}</style></head><body>'''+f'<header><div><h1>ClipForge AI</h1><small>Local dashboard · channel {e(s["channel"])}</small></div><div><a class="refresh" href="/automation-setup">Channel &amp; automation setup</a> <a class="refresh" href="/automation-setup#storage">Storage &amp; scheduling</a> <a class="refresh" href="/studio">Custom Clipping Studio</a> <a class="refresh" href="/">Refresh</a></div></header><section><h2>Automation controls</h2><p>Automatic clips: minimum {max(30,int(self.config.get("automation_policy",{}).get("min_duration",30)))} seconds of source content.</p><p>{e(switches)}</p><p>Recorded orchestrator status: <b>{e(s["recorded_orchestrator_state"])}</b> · {e(s["recorded_at"])}<small>This is a persisted snapshot, not a live process check. Dashboard-owned process running: {e(s["dashboard_owned_process_running"])}.</small></p><p>{e(services)} · Free disk: {e(s["disk_free_gb"])} GB</p>{controls}<p class="note">{e(self.message)}</p><small>Approving or acknowledging a duplicate does not bypass source authorization, channel identity, private upload or retry safeguards.</small></section>'+counts('Source registry',s['source_counts'])+counts('Processing queue',s['processing_counts'])+counts('Publishing queue',s['publishing_counts'])+f'<section><h2>Processing jobs (up to 100)</h2><table><thead><tr><th>ID</th><th>Title</th><th>Status</th><th>Attempts</th><th>Detector</th><th>Verified</th></tr></thead><tbody>{jobs}</tbody></table></section><section><h2 id="clip-review">Clip review (latest 100)</h2><p role="status" class="note">{e(self.message)}</p><table><thead><tr><th>ID</th><th>Title</th><th>Status</th><th>Duplicate evidence</th><th>Preview</th><th>Actions</th></tr></thead><tbody>{"".join(clips)}</tbody></table></section><section><h2>Performance snapshots</h2><small>Raw YouTube Data API counters, observed at the displayed time. Snapshots expire after 29 days. Private video metrics may be zero or unavailable.</small><table><thead><tr><th>ID</th><th>Title</th><th>Views</th><th>Likes</th><th>Comments</th><th>Observed UTC</th></tr></thead><tbody>{metrics}</tbody></table></section><small>Local-only development alpha · No remote access supported</small></body></html>'
 
 
 def make_handler(app):
@@ -234,8 +247,12 @@ def make_handler(app):
                 from pipeline.dashboard_ux import decorate
                 body=decorate(body,app,urlsplit(self.path).path)
             data=body.encode('utf-8'); self.send_response(status); self.security_headers(); self.send_header('Content-Type',kind); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
+        def workspace_allowed(self):
+            auth=getattr(app,'workspace_auth',None)
+            return auth is None or auth.authenticated(self.headers)
         def do_GET(self):
             if not self.allowed_host(): return self.reply(403,'Invalid host')
+            if not self.workspace_allowed(): return self.reply(401,'Sign in through this workspace’s Master Control first')
             url=urlsplit(self.path)
             try:
                 if url.path=='/dashboard-actions.js':
@@ -320,6 +337,7 @@ def make_handler(app):
                     if not data: break
                     self.wfile.write(data); remaining-=len(data)
         def do_POST(self):
+            if not self.workspace_allowed(): return self.reply(401,'Sign in through this workspace’s Master Control first')
             if not self.allowed_host() or self.path not in ('/action','/studio-submit','/studio-asset','/studio-brand','/studio-edit-submit','/studio-job-cancel','/studio-job-retry','/studio-job-delete','/automation-setup','/studio-upload-preview'): return self.reply(403,'Forbidden')
             origin=self.headers.get('Origin')
             if origin is not None and origin!=f'http://127.0.0.1:{self.server.server_port}': return self.reply(403,'Origin rejected')
@@ -368,6 +386,9 @@ def make_handler(app):
 
 
 def serve(root,config_path,port=8765,allow_control=False):
+    from pipeline.workspace_auth import account_record
+    if account_record(root) is not None:
+        raise ValueError('Managed workspaces must use authenticated Master Control, not the standalone dashboard')
     app=Dashboard(root,config_path,allow_control)
     server=ThreadingHTTPServer(('127.0.0.1',port),make_handler(app))
     from pipeline.channel_connection import start_verification

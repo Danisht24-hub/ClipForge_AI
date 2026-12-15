@@ -73,6 +73,9 @@ class ClipForgeOrchestrator:
                 "Invalid application configuration."
             )
 
+        from pipeline.privacy_consent import require
+        require(self.config)
+
         self.settings = self.config.get(
             "orchestrator", {}
         )
@@ -261,6 +264,9 @@ class ClipForgeOrchestrator:
                 )
             }
         }
+        from pipeline.local_source_policy import local_only
+        if local_only(self.config):
+            for key in ("source_monitor", "processing_worker"): definitions[key]["enabled"]=False
         publishing_settings = self.config.get(
             "publishing", {}
         )
@@ -305,7 +311,10 @@ class ClipForgeOrchestrator:
 
     def setup_periodic_tasks(self):
 
+        from pipeline.api_data_retention import prune
         definitions = {
+
+            "api_data_retention": (lambda: prune(self.config), 3600),
 
             "processing_scheduler": (
 
@@ -350,7 +359,7 @@ class ClipForgeOrchestrator:
 
                 "enabled": (
 
-                    name == "health_monitor"
+                    name in ("health_monitor", "api_data_retention")
 
                     or self.service_settings.get(
                         name,

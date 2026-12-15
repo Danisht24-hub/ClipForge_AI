@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import signal
+import sqlite3
 import threading
 import time
 import logging
@@ -14,16 +15,18 @@ from pathlib import Path
 from urllib.parse import parse_qs
 import yaml
 from pipeline.application_lock import ApplicationLock
-from pipeline.channel_profiles import create_profile, NAME
+from pipeline.channel_profiles import create_profile, NAME, normalize_name
 from pipeline import channel_lifecycle as cl
 from pipeline import source_transfer as st
 from pipeline import privacy_controls as pc
+from pipeline import privacy_consent as consent
 from contextlib import ExitStack
 from pipeline.dashboard import Dashboard, make_handler
 from pipeline.dashboard_ux import CSS, MASTER_JS, ACTION_JS, worker_status
 from pipeline.channel_connection import start_verification, connection_status, verified_destination
 from pipeline.channel_details import details
 from pipeline.youtube_schedule_status import ScheduleSnapshot
+from pipeline.workspace_auth import WorkspaceAuth, validate_profiles
 
 
 def profile_configs(root):
@@ -60,7 +63,8 @@ def update_config(app,change):
 
 class Master:
     def __init__(self,root,port=8772):
-        self.root=Path(root).resolve(); self.port=port; self.apps={}; self.servers={}; self.schedule_snapshots={}; self.token=secrets.token_urlsafe(32); self.lock=threading.RLock(); self.message=''; self.desired=set(); self.restart_after={}; self.restart_delay={}; self.shutdown_event=threading.Event(); self.next_port=port+1; self.request_gates={}
+        self.root=Path(root).resolve(); self.port=port; self.apps={}; self.servers={}; self.schedule_snapshots={}; self.token=secrets.token_urlsafe(32); self.lock=threading.RLock(); self.message=''; self.desired=set(); self.restart_after={}; self.restart_delay={}; self.shutdown_event=threading.Event(); self.next_port=port+1; self.request_gates={}; self.retention_next=0; self.authorization_check_next=time.monotonic()+6*3600
+        self.workspace_auth = WorkspaceAuth.load(self.root)
         try: self.refresh()
         except BaseException:
             self.close(); raise
@@ -69,6 +73,12 @@ class Master:
     def supervise(self):
         while not self.shutdown_event.wait(10):
             with self.lock:
+                if time.monotonic() >= self.retention_next:
+                    self.retention_next = time.monotonic()+3600
+                    self.maintain_archived_caches()
+                if time.monotonic() >= self.authorization_check_next:
+                    self.authorization_check_next=time.monotonic()+6*3600
+                    self.revalidate_local_profiles()
                 for name in list(self.desired):
                     app=self.apps.get(name)
                     if app is None: continue
@@ -88,12 +98,43 @@ class Master:
                         logging.getLogger(__name__).warning('Profile %s restart deferred: %s',name,type(exc).__name__)
                     self.restart_after[name]=now+delay
                     self.restart_delay[name]=min(300,delay*2)
+    def revalidate_local_profiles(self):
+        # Even without an open browser, reconfirm a local-file profile's grant
+        # periodically while Master is running. Never open interactive consent.
+        from pipeline.local_source_policy import local_only
+        for app in list(self.apps.values()):
+            try:
+                if local_only(app.config) and consent.allowed(app.config) and not getattr(app,'oauth_running',False):
+                    start_verification(app,interactive=False)
+            except (RuntimeError,ValueError,OSError):
+                logging.getLogger(__name__).warning('Periodic authorization check deferred')
+
+    def maintain_archived_caches(self):
+        from pipeline.compliance_maintenance import maintain_profile, prune_orphan_analytics
+        try:
+            configs=cl.configurations(self.root);check_isolation(configs)
+            for name,path in configs.items():
+                if path.name!='config.archived.yaml' or name in self.apps: continue
+                c=cl.read_config(path)
+                try:
+                    locks={cl.local_path(self.root,c.get('orchestrator',{}).get('instance_lock','database/orchestrator.lock')),
+                           cl.local_path(self.root,c.get('publishing',{}).get('worker_lock','database/publishing_worker.lock'))}
+                    with ExitStack() as stack:
+                        for lock in sorted(locks,key=str): stack.enter_context(ApplicationLock(lock))
+                        maintain_profile(self.root,name,c,configs)
+                        prune_orphan_analytics(self.root,name,c,configs)
+                except (RuntimeError,ValueError,OSError,sqlite3.Error) as exc:
+                    logging.getLogger(__name__).warning('Archived cache maintenance deferred for %s: %s',name,type(exc).__name__)
+        except (ValueError,OSError,RuntimeError,sqlite3.Error) as exc:
+            logging.getLogger(__name__).warning('Archived cache maintenance skipped: %s',type(exc).__name__)
     def refresh(self):
         with self.lock:
             configs=profile_configs(self.root); check_isolation(cl.configurations(self.root))
+            if self.workspace_auth is not None: validate_profiles(self.root, cl.configurations(self.root))
             for name,path in configs.items():
                 if name in self.apps: continue
                 app=Dashboard(self.root,path,True)
+                app.workspace_auth = self.workspace_auth
                 app.master_url=f"http://127.0.0.1:{self.port}/"
                 app.master_control=lambda action,n=name: self.action({"action":action,"profile":n})
                 # Stable while this master is alive, no port sharing.
@@ -123,13 +164,16 @@ class Master:
     def action(self,raw):
         with self.lock:
             action=raw.get('action'); name=raw.get('profile','')
+            if self.workspace_auth is not None and action in ('start','start_all','resume','create','restore','source_transfer'):
+                validate_profiles(self.root,cl.configurations(self.root))
             if action in ('archive','restore','delete'):
                 return self.lifecycle(action,name,raw)
-            if action in ('privacy_ack','privacy_inventory','privacy_disconnect'):
+            if action in ('privacy_ack','privacy_inventory','privacy_disconnect','privacy_withdraw'):
                 return self.privacy_action(action,name,raw)
             if action=='source_transfer':
                 return self.transfer_sources(raw)
             if action=='create':
+                name=normalize_name(name)
                 check_isolation(cl.configurations(self.root))
                 from pipeline.automation_ui import channel_id
                 niche=raw.get('niche','podcast'); cid=channel_id(raw.get('channel',''))
@@ -140,7 +184,8 @@ class Master:
                     for key in ('transcription','video','subtitles','visual_analysis'):
                         if key in base: template[key]=base[key].copy()
                 template['editing_v12']={'enabled':True,'pause_uploads':True,'niche':niche,'require_manual_review':False}
-                create_profile(self.root,name,cid,template); self.refresh(); return f'Created {name}. Configure and verify its own OAuth token before enabling automation.'
+                private_sources=raw.get('private_sources')=='yes'
+                create_profile(self.root,name,cid,template,require_consent=True,private_sources=private_sources); self.refresh(); return f'Created {name}. Read and acknowledge Privacy & data controls before connecting or starting automation. '+('Authorized YouTube-source mode selected.' if private_sources else 'Local-file mode selected; private development profiles can enable authorized YouTube sources in Edit sources.')
             if action=='stop_all':
                 self.desired.clear()
                 for app in self.apps.values(): app.stop()
@@ -168,6 +213,7 @@ class Master:
                 def change(c):
                     opts=c.setdefault('editing_v12',{}); opts['enabled']=True; opts['pause_uploads']=action=='pause'
                     if action=='resume':
+                        consent.require(c)
                         from pipeline.automation_policy import publishing_privacy
                         publishing_privacy(c)
                         if not c.get('youtube',{}).get('expected_channel_id'): raise ValueError('Configure destination first')
@@ -201,8 +247,16 @@ class Master:
                     from pipeline.automation_ui import write_yaml,refresh
                     if action=='privacy_ack':
                         pc.acknowledge(c);write_yaml(path,c);refresh(app,c)
-                        return 'Local privacy notice acknowledged. No authorization or upload settings changed.'
-                    token,receipt=pc.disconnect_paths(self.root,app,configs)
+                        return 'Local privacy notice acknowledged. Check saved connection and explicitly resume uploads when ready.'
+                    if action=='privacy_withdraw':
+                        consent.withdraw(c);write_yaml(path,c);refresh(app,c)
+                        self.desired.discard(name);self.restart_after.pop(name,None);self.restart_delay.pop(name,None)
+                        app.verified_channel=None;app._oauth_binding=None;app.oauth_state='consent_required';app.oauth_message=consent.REQUIRED_MESSAGE
+                        self.schedule_snapshots[name]=ScheduleSnapshot()
+                        return 'Acknowledgement withdrawn. New operational work blocked; uploads paused. Existing data, credentials and remote schedules retained.'
+                    token,playlist,receipt=pc.disconnect_paths(self.root,app,configs)
+                    from pipeline.compliance_maintenance import checked_db, erase_authorized_analytics
+                    checked_db(self.root,name,c,configs)
                     # Persist the safe gate before any credential removal, including a partial failure.
                     c.setdefault('editing_v12',{})['pause_uploads']=True
                     write_yaml(path,c);refresh(app,c)
@@ -211,10 +265,11 @@ class Master:
                     app.oauth_state='not_connected';app.oauth_message='Local connection cleared; reconnect to authorize again.'
                     self.schedule_snapshots[name]=ScheduleSnapshot()
                     try:
-                        token.unlink(missing_ok=True);receipt.unlink(missing_ok=True)
-                    except OSError as exc:
-                        raise ValueError('Uploads paused; local disconnect incomplete. Close programs using credentials and retry.') from exc
-                    return 'Disconnected locally. Uploads paused; saved token and identity receipt removed. Remote authorization, videos, schedules and local history are unchanged.'
+                        erase_authorized_analytics(self.root,name,c,configs)
+                        token.unlink(missing_ok=True);playlist.unlink(missing_ok=True);receipt.unlink(missing_ok=True)
+                    except (OSError,sqlite3.Error,ValueError) as exc:
+                        raise ValueError('Uploads paused; local disconnect incomplete. Close programs using the database/credentials and retry.') from exc
+                    return 'Disconnected locally. Uploads paused; saved upload/playlist tokens and identity receipt removed. Cached analytics removed. Remote authorization, videos, schedules and job history are unchanged.'
         finally: gate.release()
     def transfer_sources(self,raw):
         name=raw.get('profile'); target=raw.get('destination')
@@ -237,8 +292,19 @@ class Master:
                 cfg[n]=cl.read_config(configs[n])
             locks=set().union(*(cl.lock_paths(self.root,cfg[n]) for n in names))
             for p in sorted(locks,key=str): stack.enter_context(ApplicationLock(p))
+            # Both dashboard gates, both control locks, and all worker locks are
+            # held here. Recover abandoned processing leases just as archive does.
+            # Never reset a fresh lease or an unresolved upload.
+            recovered=[]
             for n in names:
-                cl.check_idle(self.root,cfg[n])
+                recovered.extend(cl.recover_abandoned(self.root,cfg[n]))
+                try:
+                    cl.check_idle(self.root,cfg[n])
+                except ValueError as exc:
+                    if 'processing job is still recorded as running' in str(exc):
+                        timeout=cfg[n].get('processing',{}).get('stale_job_timeout_seconds',180)
+                        raise ValueError(f'{n}: processing job is still recorded as running. Keep both profiles stopped; retry after the {timeout}-second stale heartbeat window. Fresh or invalid heartbeat records are not reset.') from exc
+                    raise
             # Do not write to a file shared through a hardlink with a third profile.
             paths={n:st.source_file(self.root,cl.read_config(p)) for n,p in configs.items() if p.name!='config.deleting.yaml'}
             for n in names:
@@ -246,7 +312,8 @@ class Master:
                     if n!=other and paths[n].samefile(p): raise ValueError('Source file shared across profiles')
             result=st.transfer(self.root,cfg[name],cfg[target],raw.get('source_id'),raw.get('mode'),raw.get('snapshot'))
         return (f"Source transfer: {result['added']} added to {target}, {result['existing']} already present, "
-                f"{result['disabled']} disabled in {name}. Imported sources need reuse authorization and enabling in destination settings. Existing jobs, uploads and history stay in their original profiles.")
+                f"{result['disabled']} disabled in {name}. Imported sources need reuse authorization and enabling in destination settings. Existing jobs, uploads and history stay in their original profiles."
+                + (f" Recovered {len(recovered)} abandoned processing job(s)." if recovered else ""))
 
     def transfer_panel(self,e):
         forms=[]
@@ -317,7 +384,7 @@ class Master:
                 p=self.servers[name].server_port; url=f'http://127.0.0.1:{p}'; live=worker_status(app); opts=app.config.get('editing_v12',{})
                 identity=connection_status(app)
                 counts=''.join(f'<span>{e(k.replace("_"," "))}: <strong>{e(v)}</strong></span>' for k,v in live['counts'].items()) or 'No clips'
-                cards.append(f'<section data-profile="{e(name)}"><div class="cf-channel-heading"><h2 class="cf-channel-name">{e(identity["title"])}</h2><div class="cf-heading-actions"><button type="button" class="cf-details-toggle" aria-expanded="false" aria-controls="details-{e(name)}">Details</button><a class="cf-edit-link" href="{url}/automation-setup#destination">Edit settings</a></div></div><p class="cf-oauth" data-state="{e(identity["state"])}">{e(identity["message"])}</p><p>{e(name)} · {e(opts.get("niche","mixed"))}</p><span class="cf-live" data-state="{e(live["state"])}">{e(live["state"].upper())}</span> <span class="cf-upload">{"Uploads PAUSED" if opts.get("pause_uploads",True) else "Upload gate OPEN"}</span><p class="cf-sub cf-heartbeat">Heartbeat: {e(live["heartbeat_seconds"])} seconds</p><p class="cf-sub cf-services">{e(live["recorded"])}</p><div class="cf-yt-schedule" aria-label="YouTube scheduled videos"><div class="cf-yt-label">Scheduled on YouTube</div><div class="cf-yt-number">—</div><p class="cf-yt-note cf-sub">Checking saved channel…</p><p class="cf-yt-next cf-sub"></p><details><summary>Next scheduled videos</summary><div class="cf-yt-list"></div></details>'+form('refresh_schedules',name,'Refresh YouTube count')+f'</div><div class="cf-metrics">{counts}</div><details class="cf-channel-details" id="details-{e(name)}"><summary>Channel details</summary><dl class="cf-detail-list"></dl><div class="cf-detail-actions"><a href="{url}/automation-setup#destination">Edit channel</a><a href="{url}/automation-setup#sources">Edit sources</a><a href="{url}/automation-setup#storage">Edit storage &amp; schedule</a><a href="{url}/automation-setup#music">Edit music</a></div><small>Profile media excludes other profiles’ Creator Studio assets. Shared storage guard and disk availability apply across channels.</small></details><p class="cf-sub cf-active">Loading job status…</p><p class="cf-sub cf-processing"></p><div class="cf-flow" role="status"><div class="cf-flow-title">Checking pipeline flow…</div><div class="cf-flow-list"></div></div><details class="cf-cal-wrap"><summary>Publishing calendar · IST</summary><p class="cf-sub cf-schedule"></p><div class="cf-cal"></div><small>Local recorded schedules, not a live YouTube visibility check.</small></details><p class="cf-sub cf-errors"></p><p><a href="{url}/">Dashboard &amp; review</a> · <a href="{url}/automation-setup">OAuth, sources &amp; schedules</a> · <a href="{url}/studio">Creator Studio</a></p>'+form('check_oauth',name,'Check saved connection')+form('start',name,'Start')+form('stop',name,'Stop')+form('pause',name,'Pause uploads')+form('resume',name,'Resume eligible uploads',True)+'<details><summary>Channel lifecycle</summary><p>Stop the profile before archiving. Archiving preserves all files and remote schedules.</p>'+lifecycle_form('archive',name,'Archive profile')+'</details>'+pc.panel(name,self.token,app.config)+'</section>')
+                cards.append(f'<section data-profile="{e(name)}"><div class="cf-channel-heading"><h2 class="cf-channel-name">{e(identity["title"])}</h2><div class="cf-heading-actions"><button type="button" class="cf-details-toggle" aria-expanded="false" aria-controls="details-{e(name)}">Details</button><a class="cf-edit-link" href="{url}/automation-setup#destination">Edit settings</a></div></div><p class="cf-oauth" data-state="{e(identity["state"])}">{e(identity["message"])}</p><p>{e(name)} · {e(opts.get("niche","mixed"))}</p><span class="cf-live" data-state="{e(live["state"])}">{e(live["state"].upper())}</span> <span class="cf-upload">{"Uploads PAUSED" if opts.get("pause_uploads",True) else "Upload gate OPEN"}</span><p class="cf-sub cf-heartbeat">Heartbeat: {e(live["heartbeat_seconds"])} seconds</p><p class="cf-sub cf-services">{e(live["recorded"])}</p><div class="cf-yt-schedule" aria-label="YouTube scheduled videos"><div class="cf-yt-label">Scheduled on YouTube</div><div class="cf-yt-number">—</div><p class="cf-yt-note cf-sub">Checking saved channel…</p><p class="cf-yt-next cf-sub"></p><details><summary>Next scheduled videos</summary><div class="cf-yt-list"></div></details>'+form('refresh_schedules',name,'Refresh YouTube count')+f'</div><div class="cf-metrics">{counts}</div><details class="cf-channel-details" id="details-{e(name)}"><summary>Channel details</summary><dl class="cf-detail-list"></dl><div class="cf-detail-actions"><a href="{url}/automation-setup#destination">Edit channel</a><a href="{url}/automation-setup#sources">Edit sources</a><a href="{url}/automation-setup#storage">Edit storage &amp; schedule</a><a href="{url}/automation-setup#music">Edit music</a></div><small>Profile media excludes other profiles’ Creator Studio assets. Shared storage guard and disk availability apply across channels.</small></details><p class="cf-sub cf-active">Loading job status…</p><p class="cf-sub cf-processing"></p><div class="cf-flow" role="status"><div class="cf-flow-title">Checking pipeline flow…</div><div class="cf-flow-list"></div></div><details class="cf-cal-wrap"><summary>Publishing calendar · profile timezone</summary><p class="cf-sub cf-schedule"></p><div class="cf-cal"></div><small>Local recorded schedules, not a live YouTube visibility check.</small></details><p class="cf-sub cf-errors"></p><p><a href="{url}/">Dashboard &amp; review</a> · <a href="{url}/automation-setup">OAuth, sources &amp; schedules</a> · <a href="{url}/studio">Creator Studio</a></p>'+form('check_oauth',name,'Check saved connection')+form('start',name,'Start')+form('stop',name,'Stop')+form('pause',name,'Pause uploads')+form('resume',name,'Resume eligible uploads',True)+'<details><summary>Channel lifecycle</summary><p>Stop the profile before archiving. Archiving preserves all files and remote schedules.</p>'+lifecycle_form('archive',name,'Archive profile')+'</details>'+pc.panel(name,self.token,app.config)+'</section>')
             for name,path in cl.configurations(self.root).items():
                 if path.name=='config.yaml': continue
                 deleting=path.name=='config.deleting.yaml'
@@ -326,7 +393,9 @@ class Master:
                 if name!='default': controls+=lifecycle_form('delete',name,'Retry permanent deletion' if deleting else 'Delete local profile',True)
                 else: controls+='<p>The original default profile uses shared paths; only archiving is supported.</p>'
                 cards.append(f'<section data-profile="{e(name)}" data-lifecycle="{e(label)}"><h2>{e(name)}</h2><p><strong>{label}</strong> · Not running</p><p>Local files still count toward shared storage until removed. Existing YouTube videos and schedules are untouched.</p>'+controls+'</section>')
-        return '''<!doctype html><html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ClipForge Master</title><style>body{font:16px system-ui;background:#0c1321;color:#edf3ff;max-width:1000px;margin:30px auto;padding:0 20px}section{background:#17253b;border:1px solid #344762;border-radius:14px;padding:20px;margin:16px 0}a{color:#82dfff}button,input,select{font:inherit;padding:7px;border-radius:7px;border:1px solid #506381;background:#20324f;color:white}form{display:inline-block;margin:4px}label{display:block}small{color:#afbed5}</style><style>'''+CSS+'''</style><body><header class="cf-hero"><div class="eyebrow">CLIPFORGE / STUDIO</div><h1>ClipForge AI · Master control</h1><p>Independent channel profiles, one shared processing lock. No credentials displayed. Stop a profile before editing general settings. Upload gates can be changed live; in-flight uploads may finish.</p></header><p id="live-status" role="status" class="cf-sub">Live status connecting…</p><script src="/master-status.js" defer></script><script src="/dashboard-actions.js" defer></script>'''+f'<p id="cf-action-result" role="status">{e(self.message)}</p>'+'<div class="cf-tools">'+form('start_all','','Start enabled channels')+form('stop_all','','Stop all')+'</div><div class="cf-master-grid">'+''.join(cards)+'</div>'+self.transfer_panel(e)+f'<section><h2>Add an independent channel</h2><form class="cf-create-profile" method="post"><input type="hidden" name="token" value="{self.token}"><input type="hidden" name="action" value="create"><label>Profile name<input name="profile" value="podcast" required></label><label>YouTube UC channel ID<input name="channel" required></label><label>Niche<select name="niche"><option>podcast</option><option>gaming</option><option>mixed</option></select></label><button>Create profile</button></form></section><small>Loopback only. Stopping locally does not cancel remote YouTube schedules. Upload resumes never bypass legacy/quality or duplicate checks.</small></body></html>'
+        from pipeline.release_guard import restricted
+        private_source_choice='' if restricted() or restricted(self.root) else '<label><input type="checkbox" name="private_sources" value="yes"> Enable authorized YouTube-source monitoring (private development only; I have content rights and applicable platform permission).</label>'
+        return '''<!doctype html><html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ClipForge Master</title><style>body{font:16px system-ui;background:#0c1321;color:#edf3ff;max-width:1000px;margin:30px auto;padding:0 20px}section{background:#17253b;border:1px solid #344762;border-radius:14px;padding:20px;margin:16px 0}a{color:#82dfff}button,input,select{font:inherit;padding:7px;border-radius:7px;border:1px solid #506381;background:#20324f;color:white}form{display:inline-block;margin:4px}label{display:block}small{color:#afbed5}</style><style>'''+CSS+'''</style><body><header class="cf-hero"><div class="eyebrow">CLIPFORGE / STUDIO</div><h1>ClipForge AI · Master control</h1><p>Independent channel profiles, one shared processing lock. No credentials displayed. Stop a profile before editing general settings. Upload gates can be changed live; in-flight uploads may finish.</p></header><p id="live-status" role="status" class="cf-sub">Live status connecting…</p><script src="/master-status.js" defer></script><script src="/dashboard-actions.js" defer></script>'''+f'<p id="cf-action-result" role="status">{e(self.message)}</p>'+'<div class="cf-tools">'+form('start_all','','Start enabled channels')+form('stop_all','','Stop all')+'</div><div class="cf-master-grid">'+''.join(cards)+'</div>'+self.transfer_panel(e)+f'<section><h2>Add an independent channel</h2><form class="cf-create-profile" method="post"><input type="hidden" name="token" value="{self.token}"><input type="hidden" name="action" value="create"><label>Profile name<input name="profile" placeholder="e.g. ClipPod LRD" maxlength="64" required></label><small>Use a unique name. Capital letters become lowercase and spaces become hyphens. The name default is reserved.</small><label>YouTube UC channel ID<input name="channel" required></label><label>Niche<select name="niche"><option>podcast</option><option>gaming</option><option>mixed</option></select></label>{private_source_choice}<button>Create profile</button></form></section><small>Loopback only. Stopping locally does not cancel remote YouTube schedules. Upload resumes never bypass legacy/quality or duplicate checks.</small></body></html>'
     def close(self):
         self.shutdown_event.set()
         if hasattr(self,'supervisor'): self.supervisor.join(timeout=10)
@@ -341,19 +410,47 @@ def serve(root,port=8772,autostart=False):
         master=None; server=None
         class Handler(BaseHTTPRequestHandler):
             def log_message(self,*args): pass
-            def good(self): return self.headers.get('Host')==f'127.0.0.1:{port}' and self.path in ('/','/api/master-status','/master-status.js','/dashboard-actions.js')
+            def good(self): return self.headers.get('Host')==f'127.0.0.1:{port}' and self.path in ('/','/api/master-status','/master-status.js','/dashboard-actions.js','/login','/logout')
+            def redirect(self, path, cookie=None):
+                self.send_response(303); self.send_header('Location',path); self.send_header('Cache-Control','no-store'); self.send_header('Content-Length','0')
+                if cookie: self.send_header('Set-Cookie',cookie)
+                self.end_headers()
             def reply(self,status,body,kind="text/html; charset=utf-8"):
                 b=body.encode(); self.send_response(status); self.send_header('Content-Type',kind); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.send_header('X-Frame-Options','DENY'); self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"); self.end_headers(); self.wfile.write(b)
             def do_GET(self):
                 if not self.good(): return self.reply(403,'Forbidden')
+                auth=master.workspace_auth
+                if auth is not None:
+                    if self.path=='/login':
+                        return self.redirect('/') if auth.authenticated(self.headers) else self.reply(200,auth.page())
+                    if not auth.authenticated(self.headers):
+                        return self.redirect('/login') if self.path in ('/','/logout') else self.reply(401,'Sign in to the workspace first')
+                    if self.path=='/logout': return self.reply(200,auth.page(logout=True))
+                elif self.path in ('/login','/logout'): return self.reply(404,'Not found')
                 try:
                     if self.path=="/api/master-status": return self.reply(200,json.dumps(master.status()),"application/json; charset=utf-8")
                     if self.path=="/dashboard-actions.js": return self.reply(200,ACTION_JS,"application/javascript; charset=utf-8")
                     if self.path=="/master-status.js": return self.reply(200,MASTER_JS,"application/javascript; charset=utf-8")
-                    self.reply(200,master.page())
+                    from pipeline.ui_theme import master_page
+                    page=master_page(master.page())
+                    if auth is not None: page=page.replace("<body>", "<body>"+auth.banner(),1)
+                    self.reply(200,page)
                 except Exception: self.reply(500,'Master status unavailable; check terminal.')
             def do_POST(self):
-                if not self.good() or self.path!='/': return self.reply(403,'Forbidden')
+                if not self.good(): return self.reply(403,'Forbidden')
+                auth=master.workspace_auth
+                if self.path in ('/login','/logout'):
+                    if auth is None: return self.reply(404,'Not found')
+                    try: form=auth.read_form(self,port)
+                    except (ValueError,UnicodeError,OverflowError): return self.reply(403,'Invalid login or logout request')
+                    if self.path=='/login':
+                        raw=auth.login(form.get('password',''))
+                        if raw is None: return self.reply(401,auth.page(error='Sign in failed. Check your password or retry after the cooldown.'))
+                        return self.redirect('/',auth.cookie_header(raw))
+                    if not auth.authenticated(self.headers): return self.reply(401,'Sign in first')
+                    auth.logout(self.headers); return self.redirect('/login',auth.cookie_header())
+                if self.path!='/': return self.reply(403,'Forbidden')
+                if auth is not None and not auth.authenticated(self.headers): return self.reply(401,'Sign in to the workspace first')
                 if self.headers.get('Origin') not in (None,f'http://127.0.0.1:{port}'): return self.reply(403,'Origin rejected')
                 try:
                     size=int(self.headers.get('Content-Length',0))
@@ -372,6 +469,8 @@ def serve(root,port=8772,autostart=False):
                 self.send_response(303); self.send_header('Location','/'); self.end_headers()
         try:
             server=ThreadingHTTPServer(('127.0.0.1',port),Handler); master=Master(root,port)
+            if autostart and master.workspace_auth is not None:
+                raise ValueError('Managed workspaces start automation explicitly after sign-in')
             if autostart: print(master.action({'action':'start_all'}),flush=True)
             print(f'ClipForge master: http://127.0.0.1:{port}/',flush=True)
             # Linux container shutdown follows same safe path as Ctrl+C.
