@@ -28,7 +28,12 @@ def e(x): return html.escape(str(x if x is not None else ''),quote=True)
 def options(values,selected=''):
     return ''.join(f'<option value="{e(v)}"'+(' selected' if v==selected else '')+f'>{e(v.replace("_"," "))}</option>' for v in values)
 def bounded(raw,key,lo,hi,default):
-    value=float(raw.get(key,default)); n=int(value)
+    import math
+    raw_val=raw.get(key)
+    val_str=default if raw_val is None or str(raw_val).strip()=='' else raw_val
+    value=float(val_str)
+    if not math.isfinite(value): raise ValueError(f'{key} must be finite')
+    n=int(value)
     if value!=n: raise ValueError(f'{key} must be an integer')
     if not lo<=n<=hi: raise ValueError(f'{key} must be {lo}–{hi}')
     return n
@@ -109,6 +114,9 @@ def build_config(config,raw,verified):
     if mode=='automatic_public' and raw.get('confirm_public')!='yes': raise ValueError('Explicit public publishing consent required')
     privacy='public' if mode=='automatic_public' else 'private'
     lo=bounded(raw,'min_duration',30,120,30); hi=bounded(raw,'max_duration',lo,120,60)
+    for src_tpl in c.get('creator_source_templates',{}).values():
+        if isinstance(src_tpl,dict) and src_tpl.get('max_duration') is not None and int(src_tpl['max_duration'])<lo:
+            raise ValueError('Channel minimum duration exceeds a saved source maximum duration; update source durations first.')
     day=bounded(raw,'daily',1,20,3); interval=bounded(raw,'interval',1,168,4)
     category=raw.get('category','general')
     if category not in CATEGORIES: raise ValueError('Invalid default category')
@@ -171,6 +179,9 @@ def apply(app,raw):
         if hasattr(app,'master_control'): app.master_control('stop')
         else: app.stop()
         # Disable new work and uploads even after a restart. External running services must be stopped separately.
+    resolved_source=None
+    if action=='save_source':
+        resolved_source=resolve_source_reference(app,raw.get('source_channel',''))
     with app.control_lock,ExitStack() as stack:
         app._cleanup_exited()
         if app.child or app.original!=app.config_path.read_bytes(): raise ValueError('Stop automation and restart dashboard if configuration changed')
@@ -217,8 +228,12 @@ def apply(app,raw):
             from pipeline.youtube_uploader import YouTubeUploader
             from pipeline.upload_recovery import UploadRecoveryManager
             uploader=YouTubeUploader(c.get('youtube',{})); uploader.connect()
-            cleaner=Cleanup(c,app.queue,UploadRecoveryManager(app.queue.database_path))
-            count=cleaner.run(uploader.youtube)
+            try:
+                cleaner=Cleanup(c,app.queue,UploadRecoveryManager(app.queue.database_path))
+                count=cleaner.run(uploader.youtube)
+            finally:
+                if getattr(uploader,'youtube',None) is not None and hasattr(uploader.youtube,'close'):
+                    uploader.youtube.close()
             from pipeline.media_retention import prune_terminal_attempts
             extra,freed=prune_terminal_attempts(cleaner)
             return f'Verified cleanup finished: {count} clip/archive files and {extra} obsolete source/attempt files removed. Protected and unresolved files retained.'
@@ -234,7 +249,7 @@ def apply(app,raw):
             opts['default_music']='__auto__' if name=='__auto__' else str(scoped(j.assets/'music',name,AUDIO)) if name else ''
             opts['default_music_volume']=gain
         elif action=='save_source':
-            resolved,title=resolve_source_reference(app,raw.get('source_channel',''))
+            resolved,title=resolved_source
             raw=dict(raw,source_channel=resolved)
             if not raw.get('source_id','').strip(): raw['source_id']='yt_'+resolved
             if not raw.get('source_name','').strip(): raw['source_name']=title or resolved
@@ -306,10 +321,16 @@ def apply(app,raw):
             c['publishing']['privacy_status']='private'
         else: raise ValueError('Unknown automation action')
         previous=path.read_bytes() if path.exists() else None
-        backup=app.root/'logs'/'automation_config_backups'/uuid.uuid4().hex
+        backups_root=app.root/'logs'/'automation_config_backups'
+        backup=backups_root/uuid.uuid4().hex
         backup.mkdir(parents=True,exist_ok=False)
         (backup/'config.yaml').write_bytes(app.original)
         if previous is not None: (backup/'sources.yaml').write_bytes(previous)
+        if backups_root.is_dir():
+            import shutil
+            existing_backups=sorted((p for p in backups_root.iterdir() if p.is_dir()),key=lambda p:p.stat().st_mtime,reverse=True)
+            for stale_backup in existing_backups[25:]:
+                shutil.rmtree(stale_backup,ignore_errors=True)
         if changed_sources: write_yaml(path,sources)
         try: write_yaml(app.config_path,c)
         except BaseException:

@@ -8,6 +8,13 @@ from pathlib import Path
 from pipeline.subtitles import SubtitleGenerator
 from pipeline.vertical_layout import VerticalLayout
 from pipeline.smart_reframe import estimate_reframe, crop_filter
+from pipeline.process_containment import ffmpeg_timeout
+
+_REAL_UNAVAILABLE_ENCODERS = set()
+
+
+def reset_encoder_cache():
+    _REAL_UNAVAILABLE_ENCODERS.clear()
 
 
 class VideoEditor:
@@ -31,6 +38,7 @@ class VideoEditor:
         )
 
         self.layout = VerticalLayout(config)
+        self._failed_encoders = set()
 
     # --------------------------------------
     # Encoder settings
@@ -267,37 +275,59 @@ class VideoEditor:
                 temp_path / "captions.ass"
             )
 
+            render_timeout = ffmpeg_timeout(
+                duration_seconds=duration,
+                factor=15.0,
+                overhead=600,
+                min_seconds=900,
+                max_seconds=7200,
+            )
+
+            real_sub = getattr(subprocess.run, "__module__", "") == "subprocess"
+            active_encoder = encoder
+            if encoder != fallback and (
+                encoder in self._failed_encoders
+                or (real_sub and encoder in _REAL_UNAVAILABLE_ENCODERS)
+            ):
+                active_encoder = fallback
+                print(f"[INFO] Skipping unavailable {encoder}; using cached fallback {fallback}")
+
             command = self.build_command(
                 video_path,
                 start,
                 duration,
                 "captions.ass",
                 output_path,
-                encoder,
+                active_encoder,
                 layout_filter=layout_filter
             )
 
-            used_encoder = encoder
+            used_encoder = active_encoder
 
             try:
 
                 subprocess.run(
                     command,
                     cwd=temp,
-                    check=True
+                    check=True,
+                    timeout=render_timeout
                 )
 
             except subprocess.CalledProcessError:
 
-                if encoder == fallback:
+                if active_encoder == fallback:
                     raise
+
+                self._failed_encoders.add(active_encoder)
+                if real_sub:
+                    _REAL_UNAVAILABLE_ENCODERS.add(active_encoder)
 
                 print(
                     "[WARNING] Primary encoder failed."
                 )
 
                 print(
-                    f"[INFO] Switching to {fallback}"
+                    f"[INFO] Switching to {fallback} (cached for subsequent renders)"
                 )
 
                 command = self.build_command(
@@ -313,7 +343,8 @@ class VideoEditor:
                 subprocess.run(
                     command,
                     cwd=temp,
-                    check=True
+                    check=True,
+                    timeout=render_timeout
                 )
 
                 used_encoder = fallback

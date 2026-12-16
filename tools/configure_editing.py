@@ -36,9 +36,12 @@ def main():
         if a.playlist_auth:
             from pipeline.playlist_assignment import verified_api
             api=verified_api(c,interactive=True)
-            for pid in opts.get('playlists',{}).values():
-                rows=api.playlists().list(part='snippet',id=pid).execute().get('items',[])
-                if len(rows)!=1 or rows[0]['snippet']['channelId']!=c['youtube']['expected_channel_id']: raise ValueError('Playlist ownership not verified')
+            try:
+                for pid in opts.get('playlists',{}).values():
+                    rows=api.playlists().list(part='snippet',id=pid).execute().get('items',[])
+                    if len(rows)!=1 or rows[0]['snippet']['channelId']!=c['youtube']['expected_channel_id']: raise ValueError('Playlist ownership not verified')
+            finally:
+                if hasattr(api,'close'): api.close()
             opts['playlist_enabled']=True
         if a.cpu: c['transcription'].update(device='cpu',compute_type='int8');c['video']['encoder']='libx264';c['transcription']['local_files_only']=True
         write_yaml(path,c)

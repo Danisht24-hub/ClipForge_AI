@@ -1,5 +1,5 @@
 # ==========================================
-# ClipForge AI v0.3.0
+# ClipForge AI v2.0.6
 # Python Dependencies
 # ==========================================
 
@@ -42,3 +42,6 @@ google-auth-httplib2==0.4.4
 
 # Utilities
 tqdm==4.70.1
+
+# Creator Studio & image dependencies
+-r requirements-creator.txt

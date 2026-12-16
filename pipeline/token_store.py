@@ -3,18 +3,55 @@
 Linux/macOS development fallback is owner-only plaintext, not a public vault.
 Never log decrypted contents or create a plaintext migration backup.
 """
+from contextlib import contextmanager
 import ctypes
 import json
 import os
 import stat
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 MAGIC = b'CLIPFORGE-DPAPI-1\n'
 
+_TOKEN_MUTEX_GUARD = threading.Lock()
+_TOKEN_MUTEXES = {}
+
 
 class TokenStorageError(RuntimeError):
     pass
+
+
+@contextmanager
+def inprocess_token_mutex(token_path):
+    key = os.path.normcase(str(Path(token_path).absolute()))
+    with _TOKEN_MUTEX_GUARD:
+        lock = _TOKEN_MUTEXES.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _TOKEN_MUTEXES[key] = lock
+    with lock:
+        yield
+
+
+@contextmanager
+def acquire_token_lock(token_path, *, nonblocking=False, timeout=10.0):
+    """Acquire advisory file lock for a specific token file cleanly as a leaf lock."""
+    from pipeline.application_lock import ApplicationLock
+    from pipeline.oauth_errors import AuthFailure
+    lock = ApplicationLock(Path(str(token_path) + '.lock'))
+    deadline = time.monotonic() + (0.5 if nonblocking else float(timeout))
+    while True:
+        if lock.acquire():
+            try:
+                yield
+            finally:
+                lock.release()
+            return
+        if time.monotonic() >= deadline:
+            raise AuthFailure('token_busy')
+        time.sleep(0.02)
 
 
 def windows():

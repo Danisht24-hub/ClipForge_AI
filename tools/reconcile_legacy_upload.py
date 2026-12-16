@@ -30,16 +30,19 @@ def main():
             from pipeline.youtube_uploader import YouTubeUploader
             from pipeline.lifecycle import confirmed_remote
             uploader=YouTubeUploader(c['youtube']);uploader.connect();api=uploader.youtube
-            items=api.videos().list(part='snippet,status',id=a.video_id).execute().get('items',[])
-            if len(items)!=1 or items[0]['snippet']['channelId']!=c['youtube']['expected_channel_id']: raise ValueError('Video not found on authenticated channel')
-            remote=items[0]; print(json.dumps({'id':remote['id'],'title':remote['snippet']['title'],'status':remote['status'].get('privacyStatus'),'publish_at':remote['status'].get('publishAt')},indent=2))
-            if a.confirm_existing:
-                if state['state']!='reconciliation_required' or remote['snippet']['title']!=clip['title']: raise ValueError('Hold the queue first; remote title must match exactly')
-                # Manual confirmation is essential; API title/channel are not a content hash.
-                r.reconcile_confirmed_upload(a.queue_id,a.video_id,confirmed=True)
-                if state.get('publish_at') and confirmed_remote(remote,dict(state,youtube_video_id=a.video_id),processed=False):
-                    with r.connect() as db: db.execute('UPDATE upload_recovery SET schedule_confirmed=1 WHERE queue_id=?',(a.queue_id,))
-                print('Existing upload recorded. No new upload or remote change.')
+            try:
+                items=api.videos().list(part='snippet,status',id=a.video_id).execute().get('items',[])
+                if len(items)!=1 or items[0]['snippet']['channelId']!=c['youtube']['expected_channel_id']: raise ValueError('Video not found on authenticated channel')
+                remote=items[0]; print(json.dumps({'id':remote['id'],'title':remote['snippet']['title'],'status':remote['status'].get('privacyStatus'),'publish_at':remote['status'].get('publishAt')},indent=2))
+                if a.confirm_existing:
+                    if state['state']!='reconciliation_required' or remote['snippet']['title']!=clip['title']: raise ValueError('Hold the queue first; remote title must match exactly')
+                    # Manual confirmation is essential; API title/channel are not a content hash.
+                    r.reconcile_confirmed_upload(a.queue_id,a.video_id,confirmed=True)
+                    if state.get('publish_at') and confirmed_remote(remote,dict(state,youtube_video_id=a.video_id),processed=False):
+                        with r.connect() as db: db.execute('UPDATE upload_recovery SET schedule_confirmed=1 WHERE queue_id=?',(a.queue_id,))
+                    print('Existing upload recorded. No new upload or remote change.')
+            finally:
+                if hasattr(api,'close'): api.close()
         elif state['state']=='reconciliation_required': print('Held; do not retry. Inspect YouTube Studio manually.')
 
 if __name__=='__main__': main()

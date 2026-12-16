@@ -59,7 +59,7 @@ def apply_settings(config,s):
         lo,hi=s['min_duration'],s['max_duration']; mid=(lo+hi)//2
         d.update(min_duration=lo,max_duration=hi,preferred_duration=mid,max_clips=s['max_clips'],candidate_durations=sorted({lo,mid,hi}))
     config.setdefault('quality',{}).update(min_clip_duration=s['min_duration'],max_clip_duration=s['max_duration'])
-    sub=config['subtitles']; colors={'yellow':'&H0000FFFF','white':'&H00FFFFFF','cyan':'&H00FFFF00','green':'&H0000FF00'}
+    sub=config.setdefault('subtitles',{}); colors={'yellow':'&H0000FFFF','white':'&H00FFFFFF','cyan':'&H00FFFF00','green':'&H0000FF00'}
     if s.get('caption_color') in colors: sub['highlight_color']=colors[s['caption_color']]
     if s.get('font') in ('Arial','Verdana','Tahoma','Calibri'): sub['font']=s['font']
     if s.get('font_size'):
@@ -70,5 +70,5 @@ def apply_settings(config,s):
         sub['position_y']=round(s['caption_position']*19.2)
         config.setdefault('layout',{})['adaptive_caption_position']=False
     # V3 objective is a modest keyword bias, not semantic understanding.
-    config['highlights_v3']['creator_objective']=s['objective']
+    config.setdefault('highlights_v3',{})['creator_objective']=s['objective']
     return config

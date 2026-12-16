@@ -1,8 +1,8 @@
 # ClipForge AI — Development Roadmap
 
-## Development checkpoint: v0.4.0-alpha
+## Maintenance baseline: v2.0.6 (Consolidated Stability & Performance Repair)
 
-Status: Alpha / Active Development
+Status: Local / Private Development Maintenance Build (Not approved for unattended public distribution; `public_release_ready: false`)
 
 ## Part I — Core Infrastructure
 

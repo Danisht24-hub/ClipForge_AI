@@ -106,12 +106,17 @@ def revalidate(config,clip,human=False):
     if not allowed: raise ValueError(reason)
     if clip.get('channel_id')!=config.get('publishing',{}).get('channel_id','default'):
         raise ValueError('Wrong channel profile.')
+    path=Path(clip['video_path']).resolve(); side=evidence_path(path)
     if eligible(cfg,clip):
         lo,hi=limits(config)
+        try:
+            if json.loads(side.read_text(encoding='utf-8')).get('decision',{}).get('source')=='creator_studio':
+                lo,hi=1,120
+        except (OSError,ValueError,TypeError):
+            pass
         verify_media(clip['video_path'],lo,hi+10,vertical=True)
         return True
-    path=Path(clip['video_path']).resolve(); side=evidence_path(path)
-    if not clip.get('source_url'):
+    if not side.is_file() and not clip.get('source_url'):
         if not human: raise ValueError('Preview the authorized local clip and use Accept local clip after preview.')
         if digest(path)!=clip.get('video_hash'): raise ValueError('Local clip hash changed; regenerate.')
         lo,hi=limits(config)
@@ -136,14 +141,49 @@ def revalidate(config,clip,human=False):
     if config.get('editing_v12',{}).get('require_manual_review') and not human:
         raise ValueError('Manual review configured.')
     if 'manual review configured' in reasons and not human: raise ValueError('Manual review configured.')
-    if e.get('actual_layout') not in ('blurred_background','original','smart_crop','gaming_split'):
+    from pipeline.intelligent_editing import canonical_layout
+    layout=canonical_layout(e.get('actual_layout'))
+    if layout not in ('blurred_background','original','smart_crop','center_crop','gaming_split'):
         raise ValueError('Unknown editing layout.')
     # Only conservative full-frame layouts can be revalidated automatically when
-    # original classification was uncertain. Never retroactively trust a split.
-    if reasons and e['actual_layout'] not in ('blurred_background','original'):
+    # original classification was uncertain. Never retroactively trust a split;
+    # human review may approve a clean configured render when framing wasn't uncertain.
+    framing_reasons=reasons-({'manual review configured'} if human else set())
+    if framing_reasons and layout not in ('blurred_background','original'):
         raise ValueError('Cropped/split render needs regeneration with verified framing.')
+    if decision.get('source')=='creator_studio':
+        if not clip.get('source_url'):
+            if not human and e.get('local_human_review') is not True:
+                raise ValueError('Preview the authorized local clip and use Accept local clip after preview.')
+            if not PublishingAuthorization(config).verify(clip)[0]:
+                raise ValueError('Local source authorization missing or invalid.')
+            lo,hi=1,120
+        else:
+            video_id=auth.extract_video_id(clip['source_url']); registered=auth.registry.get_video(video_id,'youtube')
+            if not registered: raise ValueError('Video source registration missing.')
+            source=next((s for s in auth.manager.load() if s.id==registered['source_id']), None)
+            if source is None: raise ValueError('Registered source channel missing.')
+            creator_clips=(Path(config.get('pipeline',{}).get('paths',{}).get('clips','output/clips')).resolve()/'creator')
+            if not path.is_relative_to(creator_clips):
+                raise ValueError('Creator Studio clip is outside the isolated creator workspace.')
+            lo,hi=1,120
+        duration=verify_media(path,lo,hi+10,vertical=True)
+        audio=audio_quality(path); visual=sample_quality(path,0,duration,layout=layout)
+        if not audio.get('pass') or not visual.get('pass') or not visual.get('vertical'):
+            raise ValueError('Creator Studio clip failed real audio/visual validation; regenerate.')
+        e.update(passed=True,output_audio=audio,output_visual=visual,revalidated_v13=True,human_reviewed=bool(human))
+        if not clip.get('source_url'):
+            e['local_human_review']=True
+        e['prior_review_reasons']=sorted(reasons)
+        decision.update(review_reasons=[])
+        tmp=side.with_name(side.name+'.'+uuid.uuid4().hex+'.tmp')
+        try: tmp.write_text(json.dumps(e,indent=2),encoding='utf-8'); tmp.replace(side)
+        finally: tmp.unlink(missing_ok=True)
+        return True
     video_id=auth.extract_video_id(clip['source_url']); registered=auth.registry.get_video(video_id,'youtube')
-    source=next(s for s in auth.manager.load() if s.id==registered['source_id'])
+    if not registered: raise ValueError('Video source registration missing.')
+    source=next((s for s in auth.manager.load() if s.id==registered['source_id']), None)
+    if source is None: raise ValueError('Registered source channel missing.')
     p=config.get('processing',{}); job=ProcessingQueue(p.get('database_path','database/processing_queue.db')).get_job_by_video(video_id)
     report=((job or {}).get('result') or {}).get('report') or {}
     if not job or job.get('status')!='completed' or not job.get('metadata_verified') or report.get('source_url')!=clip['source_url']:
@@ -157,7 +197,7 @@ def revalidate(config,clip,human=False):
     duration=verify_media(path,lo,hi+10,vertical=True)
     if not e.get('output_audio',{}).get('pass') or not audio_quality(path).get('pass'):
         raise ValueError('Audio checks failed; regenerate this clip.')
-    visual=sample_quality(path,0,duration,layout=e['actual_layout'])
+    visual=sample_quality(path,0,duration,layout=layout)
     if not visual.get('pass') or not visual.get('vertical'):
         raise ValueError(f"Rendered visual verification failed: {visual.get('readable',0)}/{visual.get('samples',8)} readable, {visual.get('usable',0)} usable; review or regenerate this clip.")
     original=Path(report.get('input_video','')).resolve()

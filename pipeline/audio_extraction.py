@@ -20,6 +20,7 @@ def extract_audio(
 
     command = [
         "ffmpeg",
+        "-nostdin",
         "-y",
         "-i", str(video_path),
         "-vn",
@@ -29,7 +30,9 @@ def extract_audio(
         str(output_path)
     ]
 
-    subprocess.run(command, check=True)
+    from pipeline.process_containment import ffmpeg_timeout
+    timeout = ffmpeg_timeout(media_path=video_path, factor=1.25, overhead=900, min_seconds=1800, max_seconds=18000)
+    subprocess.run(command, check=True, timeout=timeout)
 
     print(f"[SUCCESS] Audio extracted: {output_path}")
 

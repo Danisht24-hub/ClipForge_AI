@@ -184,7 +184,8 @@ def check_remote(app,yt,interactive):
         if interactive and info.get('channel_id')==yt.get('expected_channel_id') and auth.pending is not None:
             # Do not save after settings or acknowledgement changed during the browser flow.
             from pipeline.privacy_consent import require
-            with app.control_lock:
+            from pipeline.token_store import acquire_token_lock
+            with app.control_lock, acquire_token_lock(auth.token_path):
                 require(app.config)
                 current=app.config.get('youtube',{})
                 if any(current.get(k)!=yt.get(k) for k in ('expected_channel_id','token_path','client_secrets')) or app.original!=app.config_path.read_bytes() or token_binding(app,yt)!=before_binding:

@@ -137,7 +137,15 @@ def choose_slot(config, recovery, channel, now=None):
 
 def roots(config):
     proc=config.get('processing',{}); pub=config.get('publishing',{}); paths=config.get('pipeline',{}).get('paths',{})
-    return [Path(p).resolve() for p in (proc.get('workspace_directory','data/processing'),pub.get('storage_directory','output/publishing_store'),paths.get('clips','output/clips'),paths.get('audio','data/audio'),config.get('ingestion',{}).get('download_directory','data/raw'), 'data/creator_jobs','data/creator_assets')]
+    root=config.get('_root')
+    if not root:
+        for candidate in (pub.get('storage_directory'), proc.get('workspace_directory'), pub.get('database_path')):
+            if candidate and Path(candidate).is_absolute():
+                root=Path(candidate).resolve().parent.parent
+                break
+    base=Path(root).resolve() if root else Path.cwd()
+    raw_paths=(proc.get('workspace_directory','data/processing'),pub.get('storage_directory','output/publishing_store'),paths.get('clips','output/clips'),paths.get('audio','data/audio'),config.get('ingestion',{}).get('download_directory','data/raw'), 'data/creator_jobs','data/creator_assets')
+    return [(base/p if not Path(p).is_absolute() else Path(p)).resolve() for p in raw_paths]
 
 
 def walk_files(root):
@@ -274,38 +282,86 @@ def confirm_schedules(api,recovery,channel):
     return all_confirmed
 
 
-def verify_visibility_holds(api, recovery, channel, now=None):
-    """Clear a new-upload visibility stop only on exact, live remote confirmation.
+def verify_visibility_holds(api, recovery, channel, now=None, *, min_delete_age_seconds=300):
+    """Clear a new-upload visibility stop only on exact remote confirmation or
+    corroborated deletion by the authenticated destination channel.
 
-    Unknown or changed remote state retains the hold and the original reservation.
-    Never mutate YouTube or open a replacement upload session.
+    API errors, permission errors, unowned channels, uncorroborated new-upload
+    propagation delays, and still-mismatched videos retain the hold and original
+    reservation. Never mutate YouTube or open a replacement upload session, and
+    never clear from local policy edits.
     """
     rows=[r for r in recovery.get_states('completed') if r.get('visibility_hold') and r.get('destination_channel_id')==channel]
     if not rows: return True
     now=now or datetime.now(timezone.utc)
-    clear=[]
+    clear_confirmed=[]
+    delete_candidates=[]
     for i in range(0,len(rows),50):
         batch=rows[i:i+50]
         ids=[r['youtube_video_id'] for r in batch if r.get('youtube_video_id')]
         data=api.videos().list(part='snippet,status',id=','.join(ids)).execute() if ids else {'items':[]}
-        items={v['id']:v for v in data.get('items',[])}
+        if not isinstance(data,dict) or not isinstance(data.get('items'),list):
+            raise RuntimeError('Unexpected YouTube videos response while verifying visibility holds.')
+        items={v['id']:v for v in data.get('items',[]) if isinstance(v,dict) and v.get('id')}
         for row in batch:
-            item=items.get(row.get('youtube_video_id'),{})
+            vid=row.get('youtube_video_id')
+            if not vid:
+                continue
+            item=items.get(vid)
+            if item is None:
+                stamp=None
+                for field in ('completed_at','updated_at','created_at'):
+                    if row.get(field):
+                        try:
+                            stamp=utc(row[field])
+                            break
+                        except (ValueError,TypeError,AttributeError):
+                            pass
+                if stamp is None or (now-stamp).total_seconds()<float(min_delete_age_seconds):
+                    continue
+                delete_candidates.append((row['queue_id'],vid))
+                continue
             if not confirmed_remote(item,row,now,processed=False): continue
             if not row.get('publish_at') and item['status'].get('privacyStatus')!=row.get('privacy_status','private'): continue
-            clear.append((row['queue_id'],row['youtube_video_id']))
+            clear_confirmed.append((row['queue_id'],vid))
+    clear_deleted=[]
+    if delete_candidates:
+        if not callable(getattr(api,'channels',None)):
+            raise RuntimeError('Authenticated channel ownership lookup unavailable while verifying deletion.')
+        ch=api.channels().list(part='id,contentDetails',mine=True).execute()
+        if not isinstance(ch,dict) or not isinstance(ch.get('items'),list):
+            raise RuntimeError('Unexpected YouTube channels response while verifying deletion.')
+        owned_items=[c for c in ch.get('items',[]) if isinstance(c,dict)]
+        owned={c.get('id') for c in owned_items}
+        if channel not in owned:
+            raise RuntimeError('Authenticated channel does not match held destination channel.')
+        # If the uploads playlist is available and still lists any video ID, retain hold (contradictory state).
+        playlist_ids=set()
+        match_channel=next((c for c in owned_items if c.get('id')==channel),{})
+        uploads_pl=(match_channel.get('contentDetails') or {}).get('relatedPlaylists',{}).get('uploads')
+        if uploads_pl and callable(getattr(api,'playlistItems',None)):
+            pl_data=api.playlistItems().list(part='contentDetails',playlistId=uploads_pl,maxResults=50).execute()
+            if isinstance(pl_data,dict) and isinstance(pl_data.get('items'),list):
+                playlist_ids={e.get('contentDetails',{}).get('videoId') for e in pl_data['items'] if isinstance(e,dict)}
+        clear_deleted=[(qid,vid) for qid,vid in delete_candidates if vid not in playlist_ids]
     with recovery.connect() as con:
-        for qid,vid in clear:
+        for qid,vid in clear_confirmed:
             con.execute("UPDATE upload_recovery SET visibility_hold=0 WHERE queue_id=? AND youtube_video_id=? AND state='completed'",(qid,vid))
-    return len(clear)==len(rows)
+        for qid,vid in clear_deleted:
+            con.execute(
+                "UPDATE upload_recovery SET visibility_hold=0, last_error=? WHERE queue_id=? AND youtube_video_id=? AND state='completed'",
+                ('Visibility hold cleared after confirmed remote deletion.',qid,vid)
+            )
+    return (len(clear_confirmed)+len(clear_deleted))==len(rows)
 
 
 class Cleanup:
     """Call under the publishing worker lock. No generic recursive deletion."""
     def __init__(self, config, queue, recovery):
+        from pipeline.channel_lifecycle import local_path
         self.config=config; self.queue=queue; self.recovery=recovery
-        self.workspace=Path(config.get('processing',{}).get('workspace_directory','data/processing')).resolve()
-        self.archive=Path(config.get('publishing',{}).get('storage_directory','output/publishing_store')).resolve()
+        self.workspace=local_path(Path.cwd(), config.get('processing',{}).get('workspace_directory','data/processing'))
+        self.archive=local_path(Path.cwd(), config.get('publishing',{}).get('storage_directory','output/publishing_store'))
         with queue.connect() as c:
             c.execute('CREATE TABLE IF NOT EXISTS media_cleanup (queue_id INTEGER PRIMARY KEY, verified_at TEXT NOT NULL, video_removed INTEGER NOT NULL DEFAULT 0, archive_removed INTEGER NOT NULL DEFAULT 0)')
 

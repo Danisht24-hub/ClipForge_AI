@@ -9,7 +9,7 @@ from pathlib import Path
 from dataclasses import dataclass
 
 import yaml
-from pipeline.process_containment import attach_process, close_process_job
+from pipeline.process_containment import attach_process, close_process_job, install_shutdown_handlers
 
 from pipeline.application_lock import ApplicationLock
 
@@ -73,6 +73,11 @@ class ClipForgeOrchestrator:
                 "Invalid application configuration."
             )
 
+        from pipeline.channel_lifecycle import resolve_config_paths
+        p = self.config_path
+        root_dir = p.parents[3] if (p.parent.parent.name == "profiles" and p.parent.parent.parent.name == "data") else p.parent
+        self.config = resolve_config_paths(root_dir, self.config)
+
         from pipeline.privacy_consent import require
         require(self.config)
 
@@ -95,6 +100,7 @@ class ClipForgeOrchestrator:
         self.validate_configuration()
 
         self.stop_event = threading.Event()
+        self._periodic_lock = threading.Lock()
 
         self.log_directory = Path(
 
@@ -581,67 +587,90 @@ class ClipForgeOrchestrator:
                 exit_code
             )
 
-    def run_periodic_tasks(self):
+    def run_periodic_tasks(self, *, session_id=None):
 
-        for name, task in self.periodic_tasks.items():
+        if not self._periodic_lock.acquire(blocking=False):
 
-            if self.stop_event.is_set():
+            return
 
-                return
+        try:
 
-            if not task["enabled"]:
+            for name, task in self.periodic_tasks.items():
 
-                continue
+                if self.stop_event.is_set() or (session_id and self.state.session_ended(session_id)):
 
-            if time.monotonic() < task["next_run"]:
+                    return
 
-                continue
+                if not task["enabled"]:
 
-            try:
+                    continue
 
-                result = task["function"]()
+                if time.monotonic() < task["next_run"]:
 
-                if hasattr(result, "to_dict"):
+                    continue
 
-                    result = result.to_dict()
+                try:
 
-                self.state.update_service(
+                    result = task["function"]()
 
-                    name,
+                    if self.stop_event.is_set() or (session_id and self.state.session_ended(session_id)):
 
-                    status="healthy",
+                        return
 
-                    last_result=result,
+                    if hasattr(result, "to_dict"):
 
-                    error=None
-                )
+                        result = result.to_dict()
 
-            except Exception as error:
+                    self.state.update_service(
 
-                self.state.update_service(
+                        name,
 
-                    name,
+                        session_id=session_id,
 
-                    status="error",
+                        status="healthy",
 
-                    error=str(error)
-                )
+                        last_result=result,
 
-                logger.exception(
-                    "Periodic task failed: %s",
-                    name
-                )
+                        error=None
+                    )
 
-            finally:
+                except Exception as error:
 
-                task["next_run"] = (
+                    if not self.stop_event.is_set() and not (session_id and self.state.session_ended(session_id)):
 
-                    time.monotonic()
+                        self.state.update_service(
 
-                    + task["interval"]
-                )
+                            name,
+
+                            session_id=session_id,
+
+                            status="error",
+
+                            error=str(error)
+                        )
+
+                    logger.exception(
+                        "Periodic task failed: %s",
+                        name
+                    )
+
+                finally:
+
+                    task["next_run"] = (
+
+                        time.monotonic()
+
+                        + task["interval"]
+                    )
+        finally:
+
+            self._periodic_lock.release()
 
     def update_health(self):
+
+        if self.stop_event.is_set():
+
+            return None
 
         statistics = {
 
@@ -649,6 +678,10 @@ class ClipForgeOrchestrator:
 
             "processing": self.queue.stats()
         }
+
+        if self.stop_event.is_set():
+
+            return None
 
         self.state.update_statistics(
             statistics
@@ -792,13 +825,15 @@ class ClipForgeOrchestrator:
 
         with self.lock:
 
-            self.state.start()
+            session_id = self.state.start()
 
             logger.info(
                 "ClipForge orchestrator started."
             )
 
             failed = False
+            install_shutdown_handlers(on_stop=self.request_stop)
+            periodic_thread = None
 
             try:
 
@@ -806,7 +841,15 @@ class ClipForgeOrchestrator:
 
                     self.supervise_services()
 
-                    self.run_periodic_tasks()
+                    if periodic_thread is None or not periodic_thread.is_alive():
+
+                        periodic_thread = threading.Thread(
+                            target=self.run_periodic_tasks,
+                            kwargs={"session_id": session_id},
+                            name="clipforge-periodic",
+                            daemon=True,
+                        )
+                        periodic_thread.start()
 
                     self.stop_event.wait(
 
@@ -835,6 +878,10 @@ class ClipForgeOrchestrator:
             finally:
 
                 self.request_stop()
+                if periodic_thread is not None and periodic_thread.is_alive():
+                    periodic_thread.join(timeout=10)
+                    if periodic_thread.is_alive():
+                        logger.warning("Periodic background task did not exit within 10s; locking state against late writes.")
 
                 stopped = self.shutdown_services()
 

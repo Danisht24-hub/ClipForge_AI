@@ -107,7 +107,9 @@ def inside(root, value):
     root = no_links(root)
     if not isinstance(value, (str, Path)) or not str(value):
         raise ValueError('Invalid workspace path')
-    p = no_links(root / Path(value))
+    from pipeline.channel_lifecycle import local_path
+    resolved = local_path(root, value)
+    p = no_links(resolved)
     if not p.is_relative_to(root) or p == root:
         raise ValueError('Configured path must stay inside its workspace')
     if p.exists() and p.is_file() and p.stat().st_nlink != 1:

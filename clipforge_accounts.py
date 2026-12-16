@@ -25,7 +25,7 @@ def default_parent():
 
 
 def doctor():
-    packages = ('cv2','numpy','soundfile','faster_whisper','ctranslate2','yt_dlp','googleapiclient','httplib2','yaml')
+    packages = ('cv2','numpy','soundfile','faster_whisper','ctranslate2','yt_dlp','googleapiclient','httplib2','yaml','python_multipart','PIL')
     missing = [n for n in packages if importlib.util.find_spec(n) is None]
     missing += [n for n in ('ffmpeg','ffprobe') if not shutil.which(n)]
     print('Python:', sys.version.split()[0])

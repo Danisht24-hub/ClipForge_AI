@@ -1,5 +1,36 @@
 from pathlib import Path
 import json
+import os
+import shutil
+import subprocess
+
+_FONT_CACHE = None
+
+
+def resolve_subtitle_font(font_name):
+    """Preserve Windows/explicit fonts; select an installed sans font on POSIX when Arial is absent."""
+    global _FONT_CACHE
+    if os.name == 'nt' or not font_name or font_name != 'Arial':
+        return font_name
+    if _FONT_CACHE is None:
+        fc = shutil.which('fc-list')
+        installed = set()
+        if fc:
+            try:
+                out = subprocess.check_output([fc, ':', 'family'], text=True, timeout=5)
+                installed = {part.strip().lower() for line in out.splitlines() for part in line.split(',') if part.strip()}
+            except (OSError, subprocess.SubprocessError):
+                installed = set()
+        if 'arial' in installed:
+            _FONT_CACHE = 'Arial'
+        else:
+            for candidate in ('Liberation Sans', 'DejaVu Sans', 'Noto Sans', 'Ubuntu', 'FreeSans'):
+                if candidate.lower() in installed:
+                    _FONT_CACHE = candidate
+                    break
+            else:
+                _FONT_CACHE = 'DejaVu Sans'
+    return _FONT_CACHE
 
 
 def ass_timestamp(seconds):
@@ -188,8 +219,8 @@ class SubtitleGenerator:
 
         groups = self.group_words(words)
 
-        font = self.config.get(
-            "font", "Arial"
+        font = resolve_subtitle_font(
+            self.config.get("font", "Arial")
         )
 
         font_size = self.config.get(

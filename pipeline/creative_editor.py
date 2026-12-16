@@ -109,4 +109,17 @@ def finish(path,out,settings,video):
         normalize(0,'v0'); normalize(oi,'v1'); audio(oi,od,'a1',outro)
         filters.append(f'[v0][{a}][v1][a1]concat=n=2:v=1:a=1[v][a]'); maps=['-map','[v]','-map','[a]']; enc=['-c:v','libx264','-preset','fast','-crf','20']
     else: maps=['-map','0:v:0','-map',f'[{a}]']; enc=['-c:v','copy']
-    subprocess.run(cmd+['-filter_complex_threads','2','-filter_complex',';'.join(filters)]+maps+enc+['-c:a','aac','-b:a','192k','-movflags','+faststart',str(out)],check=True,timeout=1800)
+    base_tail=['-filter_complex_threads','2','-filter_complex',';'.join(filters)]+maps
+    out_tail=['-c:a','aac','-b:a','192k','-movflags','+faststart',str(out)]
+    from pipeline.process_containment import ffmpeg_timeout
+    from pipeline.video_editor import _REAL_UNAVAILABLE_ENCODERS
+    timeout = ffmpeg_timeout(duration_seconds=dur + (od if outro else 0), factor=12.0, overhead=600, min_seconds=900, max_seconds=7200)
+    real_sub = getattr(subprocess.run, '__module__', '') == 'subprocess'
+    if outro and video.get('encoder')=='h264_nvenc' and not (real_sub and 'h264_nvenc' in _REAL_UNAVAILABLE_ENCODERS):
+        try:
+            nvenc=['-c:v','h264_nvenc','-preset',str(video.get('gpu_preset','p4')),'-cq',str(video.get('gpu_cq',21))]
+            subprocess.run(cmd+base_tail+nvenc+out_tail,check=True,timeout=timeout)
+            return
+        except subprocess.CalledProcessError:
+            if real_sub: _REAL_UNAVAILABLE_ENCODERS.add('h264_nvenc')
+    subprocess.run(cmd+base_tail+enc+out_tail,check=True,timeout=timeout)

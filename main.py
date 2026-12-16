@@ -20,12 +20,16 @@ class ClipForgeAI:
 
     def __init__(self, config_path="config.yaml"):
 
-        with open(
-            config_path,
+        p = Path(config_path).resolve()
+        with p.open(
             encoding="utf-8"
         ) as file:
 
-            self.config = yaml.safe_load(file)
+            raw_config = yaml.safe_load(file)
+
+        from pipeline.channel_lifecycle import resolve_config_paths
+        root_dir = p.parents[3] if (p.parent.parent.name == "profiles" and p.parent.parent.parent.name == "data") else p.parent
+        self.config = resolve_config_paths(root_dir, raw_config)
 
         self.pipeline_config = self.config.get(
             "pipeline", {}
@@ -171,16 +175,25 @@ class ClipForgeAI:
                 )
 
         settings = self.config["transcription"]
-
-        transcriber = Transcriber(
-
-            model_size=settings["model"],
-
-            device=settings["device"],
-
-            compute_type=settings["compute_type"],
-            language=settings.get("language","en")
+        cache = getattr(self, "_transcriber_cache", None)
+        if cache is None:
+            cache = {}
+            self._transcriber_cache = cache
+        cache_key = (
+            settings["model"],
+            settings["device"],
+            settings["compute_type"],
+            settings.get("language", "en"),
         )
+        transcriber = cache.get(cache_key)
+        if transcriber is None:
+            transcriber = Transcriber(
+                model_size=settings["model"],
+                device=settings["device"],
+                compute_type=settings["compute_type"],
+                language=settings.get("language", "en")
+            )
+            cache[cache_key] = transcriber
 
         transcript = transcriber.transcribe(
             audio_path
@@ -548,7 +561,13 @@ class ClipForgeAI:
             results=[]
             for h in highlights:
                 if h['score'] < self.config.get('quality',{}).get('min_highlight_score',.5): continue
-                results.append(render(self.config,video_path,transcript,h,output_directory))
+                check_cancel(self.config)
+                try:
+                    results.append(render(self.config,video_path,transcript,h,output_directory))
+                except Cancelled:
+                    raise
+                except Exception as exc:
+                    print("[AUTOMATION] Clip render skipped:", type(exc).__name__)
         else:
             results = editor.render_all(
     
@@ -560,6 +579,13 @@ class ClipForgeAI:
     
                 output_directory
             )
+            if self.config.get("creator_job"):
+                from pipeline.intelligent_editing import record_render_evidence
+                for clip in results:
+                    try:
+                        record_render_evidence(self.config, clip, source_url=source_url)
+                    except Exception as exc:
+                        print("[CREATOR] Editing evidence validation failed:", type(exc).__name__)
 
         if self.config.get("_automation_clip_range"):
             from pipeline.automation_policy import verify_media
@@ -621,15 +647,16 @@ class ClipForgeAI:
                 rendered = rendered_by_rank.get(item.get("rank"), {})
                 evidence=rendered.get('editing_evidence')
                 if evidence:
-                    from pipeline.intelligent_editing import contextual_title
-                    kind=evidence['decision']['classification']['category']
-                    item['category']='irl' if kind=='sports' else kind
-                    item['title']=contextual_title(self.config.get('_source_context',{}).get('title'),item.get('transcript'),kind,source_credit,metadata_config.get('max_title_length',90))
-                    item['hashtags']=list(dict.fromkeys(['#Shorts',*tags,*generator.generate_hashtags(item['category'])]))[:5]
-                    item['description']=generator.generate_description(item.get('transcript',''),item['start'],item['end'],item['hashtags'],source_credit)
-                    if source_url: item['description']+='\n\nOriginal video: '+source_url
-                    if policy.get('description'): item['description']+='\n\n'+policy['description']
-                    item['description']=item['description'][:5000]
+                    if evidence.get('decision',{}).get('source')!='creator_studio':
+                        from pipeline.intelligent_editing import contextual_title
+                        kind=evidence['decision']['classification']['category']
+                        item['category']='irl' if kind=='sports' else kind
+                        item['title']=contextual_title(self.config.get('_source_context',{}).get('title'),item.get('transcript'),kind,source_credit,metadata_config.get('max_title_length',90))
+                        item['hashtags']=list(dict.fromkeys(['#Shorts',*tags,*generator.generate_hashtags(item['category'])]))[:5]
+                        item['description']=generator.generate_description(item.get('transcript',''),item['start'],item['end'],item['hashtags'],source_credit)
+                        if source_url: item['description']+='\n\nOriginal video: '+source_url
+                        if policy.get('description'): item['description']+='\n\n'+policy['description']
+                        item['description']=item['description'][:5000]
                     item['editing_evidence']=evidence
                 if "rendered_duration" in rendered:
                     item["source_duration"] = item["duration"]

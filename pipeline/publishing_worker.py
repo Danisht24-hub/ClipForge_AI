@@ -1,4 +1,6 @@
+import json
 import time
+import threading
 import logging
 import socket
 import httplib2
@@ -43,6 +45,8 @@ class PublishingWorker:
 
         from pipeline.privacy_consent import require
         require(config)
+        from pipeline.channel_lifecycle import resolve_config_paths
+        config = resolve_config_paths(Path.cwd(), config)
         self.config = config
 
         self.publishing_config = config.get(
@@ -91,6 +95,7 @@ class PublishingWorker:
         self.channel_id = self.publishing_config.get(
             "channel_id", "default"
         )
+        self.stop_event = threading.Event()
 
         self.check_interval = int(
             self.publishing_config.get(
@@ -162,27 +167,27 @@ class PublishingWorker:
 
     def initialize_logging(self):
 
-        log_directory = Path(self.publishing_config.get("log_directory", "logs"))
+        log_directory = Path(self.publishing_config.get("log_directory", "logs")).resolve()
 
         log_directory.mkdir(
             parents=True,
             exist_ok=True
         )
 
-        self.logger = logging.getLogger(
-            "ClipForgePublishingWorker"
-        )
+        logger_name = f"ClipForgePublishingWorker.{self.channel_id}.{abs(hash(str(log_directory)))}"
+        self.logger = logging.getLogger(logger_name)
 
         self.logger.setLevel(logging.INFO)
 
-        if not self.logger.handlers:
+        log_file = str((log_directory / "publishing_worker.log").resolve())
+        if not any(isinstance(h, logging.FileHandler) and getattr(h, "baseFilename", None) == log_file for h in self.logger.handlers):
 
             formatter = logging.Formatter(
                 "%(asctime)s | %(levelname)s | %(message)s"
             )
 
             file_handler = logging.FileHandler(
-                log_directory / "publishing_worker.log",
+                log_file,
                 encoding="utf-8"
             )
 
@@ -614,9 +619,17 @@ class PublishingWorker:
 
             self.uploader.verify_file(clip)
             if self.config.get("automation_policy",{}).get("enabled") is True:
-                from pipeline.automation_policy import verify_media
-                from pipeline.automation_policy import limits
+                from pipeline.automation_policy import verify_media, limits
+                from pipeline.intelligent_editing import evidence_path
                 lo,hi=limits(self.config)
+                try:
+                    side=evidence_path(clip["video_path"])
+                    if side.is_file():
+                        ev=json.loads(side.read_text(encoding="utf-8"))
+                        if ev.get("decision",{}).get("source")=="creator_studio" and ev.get("sha256")==clip.get("video_hash"):
+                            lo,hi=1,120
+                except (OSError,ValueError,TypeError,NameError):
+                    pass
                 verify_media(clip["video_path"],minimum=lo,maximum=hi+10,vertical=True)
 
             self.uploader.prepare_metadata(clip)
@@ -647,27 +660,48 @@ class PublishingWorker:
             from pipeline.duplicate_intelligence import DuplicateIndex
             try:
                 index = DuplicateIndex(self.queue.database_path)
-                # Index older records first; never silently bypass unreadable history.
-                for previous in sorted(self.queue.get_clips(),key=lambda c:c["id"]):
+                cached_hashes = index.fingerprinted_hashes(self.channel_id)
+                missing_historical_ids = []
+                # Index older un-fingerprinted records incrementally; skip re-inspecting
+                # unchanged already-fingerprinted history to avoid O(N^2) work.
+                for previous in sorted(self.queue.get_clips(), key=lambda c: c["id"]):
                     if (previous["id"] < queue_id and previous["channel_id"] == self.channel_id
                             and previous["status"] != "rejected"):
+                        if cached_hashes.get(previous["id"]) == previous["video_hash"]:
+                            continue
                         archived = self.recovery.get_state(previous["id"])
-                        if archived and archived.get("stored_path"):
+                        if archived and archived.get("stored_path") and Path(archived["stored_path"]).is_file():
                             previous = dict(previous, video_path=archived["stored_path"])
                         elif not Path(previous["video_path"]).is_file():
                             stored = self.storage.storage_directory / (previous["video_hash"] + Path(previous["video_path"]).suffix.lower())
                             previous = dict(previous, video_path=str(stored))
-                        if (previous['status'] in ('approved','pending_review')
-                                and not previous.get('attempts') and not previous.get('youtube_video_id')
-                                and not Path(previous['video_path']).is_file()
-                                and not index.has_fingerprint(previous)
-                                and not archived):
-                            self.logger.warning('Prior unattempted clip #%s has no media to assess; retained for review',previous['id'])
+                        if not Path(previous["video_path"]).is_file():
+                            missing_historical_ids.append(previous["id"])
+                            self.logger.warning(
+                                "Incomplete duplicate verification for queue ID %s: prior clip #%s (%s) has no media or saved fingerprint; exact-hash matching remains enforced",
+                                queue_id, previous["id"], previous["status"]
+                            )
                             continue
-                        index.inspect(previous,historical=True)
-                assessment = index.inspect(clip)
+                        index.inspect(previous, historical=True)
+                assessment = dict(index.assess(clip))
+                missing_uploaded_ids = [
+                    previous_id for previous_id in assessment.get("unfingerprinted_uploaded_ids", [])
+                ]
+                is_incomplete = bool(missing_historical_ids or assessment.get("incomplete_verification"))
+                assessment["incomplete_verification"] = is_incomplete
+                assessment["missing_historical_ids"] = missing_historical_ids
+                assessment["missing_uploaded_ids"] = missing_uploaded_ids
+                assessment["coverage_status"] = "incomplete" if is_incomplete else "complete"
+                self.last_duplicate_assessment = assessment
                 if assessment["matches"] and not assessment["reviewed"]:
                     self.logger.warning("Duplicate review required for queue ID %s", queue_id)
+                    return "duplicate_review_required"
+                block_incomplete = self.config.get("duplicates", {}).get("block_on_incomplete") is True
+                if is_incomplete and (block_incomplete or (self.config.get("duplicates", {}).get("require_complete_uploaded_history") is True and missing_uploaded_ids)):
+                    self.logger.warning(
+                        "Duplicate verification incomplete (missing historical IDs=%s); upload held per duplicate safety policy",
+                        missing_historical_ids,
+                    )
                     return "duplicate_review_required"
             except Exception:
                 self.logger.exception("Duplicate assessment failed")
@@ -843,9 +877,17 @@ class PublishingWorker:
                     in self.RETRYABLE_HTTP_ERRORS
                 )
 
+            if getattr(error, "_clipforge_proven_not_started", False) and getattr(error, "status", None) in self.RETRYABLE_HTTP_ERRORS:
+
+                retryable = True
+
             if isinstance(error, KeyboardInterrupt):
 
                 retryable = True
+
+            definitely_not_started = bool(
+                getattr(error, "_clipforge_proven_not_started", False)
+            )
 
             state = self.recovery.record_failure(
 
@@ -853,7 +895,9 @@ class PublishingWorker:
 
                 error="Upload interrupted or unsuccessful.",
 
-                retryable=retryable
+                retryable=retryable,
+
+                definitely_not_started=definitely_not_started
             )
 
             self.logger.warning(
@@ -887,6 +931,13 @@ class PublishingWorker:
             self.logger.warning("YouTube returned visibility %s instead of %s; upload saved, worker paused. Verify YouTube Studio.", result.get("privacy_status"), self.upload_privacy)
             return "visibility_mismatch"
 
+        try:
+            from pipeline.playlist_assignment import enqueue
+            uploaded=self.queue.get_clip(queue_id)
+            if uploaded and uploaded.get('youtube_video_id'): enqueue(self.config,self.queue,uploaded,uploaded['youtube_video_id'])
+        except Exception: self.logger.warning('Playlist queue registration failed; video upload already completed')
+        self.last_cleanup=0
+
         if self.schedule:
             from pipeline.lifecycle import utc
             try: valid_schedule=utc(result.get("publish_at") or "")==utc(clip["_publish_at"])
@@ -896,12 +947,6 @@ class PublishingWorker:
                 return "schedule_review_required"
             with self.recovery.connect() as c:
                 c.execute("UPDATE upload_recovery SET schedule_confirmed=1 WHERE queue_id=? AND state='completed'",(queue_id,))
-        try:
-            from pipeline.playlist_assignment import enqueue
-            uploaded=self.queue.get_clip(queue_id)
-            if uploaded and uploaded.get('youtube_video_id'): enqueue(self.config,self.queue,uploaded,uploaded['youtube_video_id'])
-        except Exception: self.logger.warning('Playlist queue registration failed; video upload already completed')
-        self.last_cleanup=0
         return "uploaded"
 
     def check_future_schedules(self):
@@ -953,7 +998,15 @@ class PublishingWorker:
         except Exception:
             self.logger.exception("Storage cleanup failed safely; retained unresolved files")
 
+    def request_stop(self):
+
+        self.stop_event.set()
+
     def run_continuously(self, execute=False, maintenance=False):
+
+        from pipeline.process_containment import install_shutdown_handlers
+        self.stop_event.clear()
+        install_shutdown_handlers(on_stop=self.request_stop)
 
         self.logger.info(
             "Publishing worker started"
@@ -968,11 +1021,15 @@ class PublishingWorker:
 
         try:
 
-            while True:
+            while not self.stop_event.is_set():
 
                 result = self.process_once(
                     execute=execute, maintenance=maintenance
                 )
+
+                if self.stop_event.is_set():
+
+                    break
 
                 if result == "network_error":
 
@@ -981,7 +1038,7 @@ class PublishingWorker:
                         retry_delay
                     )
 
-                    time.sleep(retry_delay)
+                    self.stop_event.wait(retry_delay)
 
                     retry_delay = min(
                         retry_delay * 2,
@@ -995,14 +1052,14 @@ class PublishingWorker:
 
                 if result in {"auth_error", "api_error"}:
                     self.logger.warning("Publishing %s; will retry without resetting any upload reservation in %s seconds", result, retry_delay)
-                    time.sleep(retry_delay)
+                    self.stop_event.wait(retry_delay)
                     retry_delay=min(retry_delay*2,self.max_retry_delay)
                     continue
 
                 retry_delay = self.initial_retry_delay
                 if result == 'visibility_mismatch':
                     self.logger.warning('Publishing safety hold retained; inspect YouTube Studio. Checking again after cooldown.')
-                    time.sleep(max(self.check_interval,300))
+                    self.stop_event.wait(max(self.check_interval,300))
                     continue
                 if result == "config_error":
 
@@ -1017,7 +1074,7 @@ class PublishingWorker:
                     # Keep the profile alive and allow other independent clips through.
                     self.logger.warning("Selected clip requires attention; deferred, worker continues.")
 
-                time.sleep(
+                self.stop_event.wait(
                     self.check_interval
                 )
 

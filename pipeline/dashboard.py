@@ -207,7 +207,13 @@ class Dashboard:
                     evidence=json.loads(evidence_path(self.get_clip(qid)['video_path']).read_text(encoding='utf-8'))
                     quality_label='Quality passed' if evidence.get('passed') else '; '.join(evidence['decision']['review_reasons'])
                     quality_label+=' · '+str(evidence.get('actual_layout',''))
-                    if not evidence.get('passed') and c['status']=='pending_review': buttons+=form('quality_review','Accept after preview',qid)
+                    clip=self.get_clip(qid)
+                    if c['status']=='pending_review':
+                        if not clip.get('source_url') and evidence.get('local_human_review') is not True:
+                            quality_label+=' · preview and explicit local approval required'
+                            buttons+=form('quality_review','Accept local clip after preview',qid)
+                        elif not evidence.get('passed'):
+                            buttons+=form('quality_review','Accept after preview',qid)
                 except (OSError,ValueError,KeyError,TypeError):
                     quality_label='Legacy/no editing evidence — regenerate'
                     clip=self.get_clip(qid)
@@ -291,6 +297,8 @@ def make_handler(app):
                     if url.path=='/studio-download-all':
                         state=read_json(jobs.job(jid)/'state.json'); paths=[jobs.preview(jid,i) for i in range(len(state['clips']))]
                         if not paths or len(paths)>10 or sum(p.stat().st_size for p in paths)>2*1024**3: raise ValueError('Bulk archive exceeds limits')
+                        release=getattr(self,'_release_gate',None)
+                        if release is not None: release()
                         with tempfile.TemporaryDirectory() as d:
                             archive=Path(d)/'clips.zip'
                             with zipfile.ZipFile(archive,'w',compression=zipfile.ZIP_STORED,allowZip64=True) as z:
@@ -328,6 +336,8 @@ def make_handler(app):
                 if start>=size or start>end: return self.reply(416,'Invalid byte range')
                 status=206
             with path.open('rb') as f:
+                release=getattr(self,'_release_gate',None)
+                if release is not None: release()
                 self.send_response(status); self.security_headers(); self.send_header('Content-Type',content_type); self.send_header('Accept-Ranges','bytes'); self.send_header('Content-Length',str(end-start+1))
                 if download: self.send_header('Content-Disposition',f'attachment; filename="{download}"')
                 if status==206: self.send_header('Content-Range',f'bytes {start}-{end}/{size}')
@@ -392,7 +402,9 @@ def serve(root,config_path,port=8765,allow_control=False):
     app=Dashboard(root,config_path,allow_control)
     server=ThreadingHTTPServer(('127.0.0.1',port),make_handler(app))
     from pipeline.channel_connection import start_verification
+    from pipeline.process_containment import install_shutdown_handlers
     start_verification(app,interactive=False)
+    install_shutdown_handlers(raise_keyboard_interrupt=True)
     print(f'ClipForge dashboard: http://127.0.0.1:{server.server_port}/',flush=True)
     try: server.serve_forever()
     except KeyboardInterrupt: pass

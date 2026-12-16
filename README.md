@@ -2,13 +2,13 @@
 
 ### AI-Powered Video Clipping and Automated Publishing Framework
 
-![Version](https://img.shields.io/badge/version-0.5.0--alpha-blue)
+![Version](https://img.shields.io/badge/version-2.0.6-blue)
 ![Python](https://img.shields.io/badge/Python-3.11-blue?logo=python)
 ![FFmpeg](https://img.shields.io/badge/FFmpeg-Video%20Processing-green?logo=ffmpeg)
 ![CUDA](https://img.shields.io/badge/NVIDIA-CUDA-76B900?logo=nvidia)
 ![SQLite](https://img.shields.io/badge/Database-SQLite-blue?logo=sqlite)
 ![YouTube](https://img.shields.io/badge/YouTube-Data%20API%20v3-red?logo=youtube)
-![Status](https://img.shields.io/badge/Status-Alpha-orange)
+![Status](https://img.shields.io/badge/Status-Maintenance%20Build%20(Local%20Alpha)-orange)
 
 ClipForge AI is a modular, AI-powered video processing and publishing
 framework designed to transform long-form videos into short-form
@@ -32,9 +32,16 @@ performance snapshots, experimental V3 multimodal highlight scoring and
 face-guided reframing, and a unified application launcher.
 
 ```powershell
-python clipforge.py configure
+python setup_environment.py --project . --install --install-tzdata
+python clipforge_accounts.py doctor
 python tests/run_regression.py
 python clipforge.py dashboard --allow-control
+```
+
+When installing dependencies manually into a Python 3.11 environment, install both requirement files:
+
+```powershell
+pip install -r requirements.txt -r requirements-creator.txt
 ```
 
 Open `http://127.0.0.1:8765/`. No upload, download, or background task starts

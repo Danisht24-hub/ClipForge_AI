@@ -17,6 +17,8 @@ MESSAGES = {
     'mismatch': 'Connected account does not match this profile. Connect the correct YouTube channel.',
     'no_channel': 'The authorized Google account has no accessible YouTube channel. Connect the intended channel.',
     'api_error': 'Google API rejected the request. Check API access and permissions; no upload is authorized by this check.',
+    'changed': 'Saved channel authorization or privacy acknowledgement changed during the check. Verify or retry.',
+    'token_busy': 'Another ClipForge process is currently updating the saved authorization. Retry shortly.',
     'unverified': 'Connection could not be verified. Check the saved configuration or retry the connection check.',
 }
 
@@ -95,7 +97,7 @@ def describe(error):
 
 
 def worker_status(state):
-    if state in ('network_error','rate_limited'): return 'network_error'
+    if state in ('network_error','rate_limited','token_busy'): return 'network_error'
     if state in ('quota_wait','api_error'): return 'api_error'
     return 'auth_error'
 

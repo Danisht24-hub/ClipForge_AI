@@ -14,7 +14,8 @@ from pipeline.workspace_setup import REQUIRED, read_public_template
 
 EXTRA=('clipforge_desktop.py','setup_environment.py','tools/workspace_erase.py',
        'tools/privacy_revocation.py','tools/release_readiness.py','tools/compliance_check.py',
-       'tools/protect_oauth_tokens.py','tools/prepare_models.py','tools/v2_health_audit.py','tools/windows_maintenance.py','Setup_ClipForge.sh','Start_ClipForge.sh')
+       'tools/protect_oauth_tokens.py','tools/prepare_models.py','tools/v2_health_audit.py',
+       'tools/validate_v206_release.py','tools/windows_maintenance.py','Setup_ClipForge.sh','Start_ClipForge.sh')
 NOTICE='''ClipForge AI V2.0 — PRIVATE TEST CANDIDATE (not approved for public distribution)
 
 Windows setup: install Python 3.11 and FFmpeg/ffprobe using trusted sources, then put both on PATH.

@@ -45,33 +45,26 @@ class HighlightDetector:
 
         print("[INFO] Analysing audio intensity...")
 
-        audio, sample_rate = sf.read(
-            audio_path,
-            dtype="float32"
-        )
-
-        if audio.ndim > 1:
-            audio = audio.mean(axis=1)
-
-        if len(audio) == 0:
-            raise ValueError("Audio file is empty.")
-
-        hop = max(
-            1,
-            int(sample_rate * self.hop_seconds)
-        )
-
         rms_values = []
-
-        for i in range(0, len(audio), hop):
-
-            chunk = audio[i:i + hop]
-
-            rms = np.sqrt(
-                np.mean(chunk ** 2)
+        with sf.SoundFile(str(audio_path)) as stream:
+            sample_rate = stream.samplerate
+            hop = max(
+                1,
+                int(sample_rate * self.hop_seconds)
             )
+            block_frames = hop * 64
+            while True:
+                block = stream.read(block_frames, dtype="float32", always_2d=False)
+                if len(block) == 0:
+                    break
+                if block.ndim > 1:
+                    block = block.mean(axis=1)
+                for i in range(0, len(block), hop):
+                    chunk = block[i:i + hop]
+                    rms_values.append(np.sqrt(np.mean(chunk ** 2)))
 
-            rms_values.append(rms)
+        if not rms_values:
+            raise ValueError("Audio file is empty.")
 
         rms = np.asarray(rms_values)
 

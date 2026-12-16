@@ -4,12 +4,13 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 from pathlib import Path
 
 import yaml
-from pipeline.process_containment import attach_process, close_process_job
+from pipeline.process_containment import attach_process, close_process_job, install_shutdown_handlers
 
 from pipeline.continuous_flow import stage_from_log, silence_limit
 from pipeline.processing_queue import ProcessingQueue
@@ -34,7 +35,12 @@ class ProcessingWorker:
             encoding="utf-8"
         ) as file:
 
-            self.config = yaml.safe_load(file)
+            raw_config = yaml.safe_load(file)
+
+        from pipeline.channel_lifecycle import resolve_config_paths
+        p = self.config_path
+        root_dir = p.parents[3] if (p.parent.parent.name == "profiles" and p.parent.parent.parent.name == "data") else p.parent
+        self.config = resolve_config_paths(root_dir, raw_config)
 
         from pipeline.privacy_consent import require
         require(self.config)
@@ -106,10 +112,12 @@ class ProcessingWorker:
         )
 
         self.stop_requested = False
+        self.stop_event = threading.Event()
 
     def request_stop(self):
 
         self.stop_requested = True
+        self.stop_event.set()
 
     @staticmethod
     def terminate_process(process):
@@ -599,18 +607,17 @@ class ProcessingWorker:
 
             return None
 
-        # Shared processing lock is held by run_once; Windows job containment
-        # terminates child executors when their worker exits. Honor lease age.
-        if os.name=='nt':
-            recovered=self.queue.recover_stale_jobs(
-                stale_after_seconds=int(self.settings.get('stale_job_timeout_seconds',180)),
-                retry_delay_seconds=int(self.settings.get('retry_delay_seconds',60)),
-                max_retry_delay_seconds=int(self.settings.get('max_retry_delay_seconds',900)),
-                confirmed_worker_stopped=True)
-            for item in recovered:
-                current=self.queue.get_job(item['job_id'])
-                if current: self.scheduler.synchronize_job(current)
-                logger.info('Recovered abandoned processing job %s: %s',item['job_id'],item['status'])
+        # Shared processing lock is held by run_once; honor heartbeat lease age
+        # across both Windows (job object containment) and POSIX/Linux workers.
+        recovered=self.queue.recover_stale_jobs(
+            stale_after_seconds=int(self.settings.get('stale_job_timeout_seconds',180)),
+            retry_delay_seconds=int(self.settings.get('retry_delay_seconds',60)),
+            max_retry_delay_seconds=int(self.settings.get('max_retry_delay_seconds',900)),
+            confirmed_worker_stopped=True)
+        for item in recovered:
+            current=self.queue.get_job(item['job_id'])
+            if current: self.scheduler.synchronize_job(current)
+            logger.info('Recovered abandoned processing job %s: %s',item['job_id'],item['status'])
 
         from pipeline.lifecycle import admission
         allowed, reason = admission(self.config)
@@ -685,6 +692,7 @@ class ProcessingWorker:
         logger.info(
             "Processing worker started."
         )
+        install_shutdown_handlers(on_stop=self.request_stop)
 
         try:
 
@@ -701,7 +709,7 @@ class ProcessingWorker:
                     break
 
                 # Yield between jobs so another channel can acquire the shared resource.
-                time.sleep(interval)
+                self.stop_event.wait(interval)
 
         except KeyboardInterrupt:
 

@@ -143,14 +143,26 @@ class Master:
                 base=make_handler(app)
                 def guarded_handler(base,gate,app):
                     class Guarded(base):
+                        def _release_gate(self):
+                            if getattr(self,'_gate_held',False):
+                                self._gate_held=False
+                                gate.release()
                         def do_GET(self):
-                            with gate:
+                            gate.acquire()
+                            self._gate_held=True
+                            try:
                                 if getattr(app,'retired',False): return self.reply(410,'Profile archived')
                                 return super().do_GET()
+                            finally:
+                                self._release_gate()
                         def do_POST(self):
-                            with gate:
+                            gate.acquire()
+                            self._gate_held=True
+                            try:
                                 if getattr(app,'retired',False): return self.reply(410,'Profile archived')
                                 return super().do_POST()
+                            finally:
+                                self._release_gate()
                     return Guarded
                 handler=guarded_handler(base,gate,app)
                 for _ in range(100):
@@ -202,7 +214,7 @@ class Master:
             app=self.apps[name]
             if action=='refresh_schedules':
                 self.schedule_snapshots[name].poll(app,force=True)
-                return 'YouTube schedule check requested (30-second refresh cooldown). '
+                return 'YouTube schedule check requested (120-second refresh cooldown). '
             if action=='check_oauth': return start_verification(app,interactive=False)
             if action=='start':
                 check_isolation(cl.configurations(self.root)); result=app.start(); self.desired.add(name); self.restart_after[name]=time.monotonic()+15; return result
@@ -266,7 +278,11 @@ class Master:
                     self.schedule_snapshots[name]=ScheduleSnapshot()
                     try:
                         erase_authorized_analytics(self.root,name,c,configs)
-                        token.unlink(missing_ok=True);playlist.unlink(missing_ok=True);receipt.unlink(missing_ok=True)
+                        from pipeline.token_store import acquire_token_lock
+                        from pipeline.youtube_schedule_status import clear_scan_cache
+                        with acquire_token_lock(token), acquire_token_lock(playlist):
+                            token.unlink(missing_ok=True);playlist.unlink(missing_ok=True);receipt.unlink(missing_ok=True)
+                        clear_scan_cache(c.get('youtube',{}).get('expected_channel_id'))
                     except (OSError,sqlite3.Error,ValueError) as exc:
                         raise ValueError('Uploads paused; local disconnect incomplete. Close programs using the database/credentials and retry.') from exc
                     return 'Disconnected locally. Uploads paused; saved upload/playlist tokens and identity receipt removed. Cached analytics removed. Remote authorization, videos, schedules and job history are unchanged.'
@@ -473,8 +489,9 @@ def serve(root,port=8772,autostart=False):
                 raise ValueError('Managed workspaces start automation explicitly after sign-in')
             if autostart: print(master.action({'action':'start_all'}),flush=True)
             print(f'ClipForge master: http://127.0.0.1:{port}/',flush=True)
-            # Linux container shutdown follows same safe path as Ctrl+C.
-            if threading.current_thread() is threading.main_thread(): signal.signal(signal.SIGTERM,lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+            # Linux and Windows container shutdown follows the same safe path as Ctrl+C.
+            from pipeline.process_containment import install_shutdown_handlers
+            install_shutdown_handlers(raise_keyboard_interrupt=True)
             server.serve_forever()
         except KeyboardInterrupt: pass
         finally:

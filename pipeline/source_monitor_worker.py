@@ -1,9 +1,11 @@
 import logging
+import threading
 import time
 import math
 
 from datetime import datetime, timezone
 
+from pipeline.process_containment import install_shutdown_handlers
 from pipeline.source_config import SourceConfigManager
 from pipeline.source_registry import SourceRegistry
 from pipeline.youtube_discovery import YouTubeDiscoveryEngine
@@ -117,6 +119,7 @@ class SourceMonitorWorker:
         )
 
         self.running = False
+        self.stop_event = threading.Event()
 
         self.cycle_count = 0
 
@@ -444,6 +447,8 @@ class SourceMonitorWorker:
             return
 
         self.running = True
+        self.stop_event.clear()
+        install_shutdown_handlers(on_stop=self.stop)
 
         logger.info(
             "Source monitoring worker started."
@@ -459,7 +464,7 @@ class SourceMonitorWorker:
 
         try:
 
-            while self.running:
+            while self.running and not self.stop_event.is_set():
 
                 try:
 
@@ -475,7 +480,7 @@ class SourceMonitorWorker:
 
                     )
 
-                if not self.running:
+                if not self.running or self.stop_event.is_set():
 
                     break
 
@@ -492,7 +497,7 @@ class SourceMonitorWorker:
                     + self.check_interval
                 )
 
-                while self.running:
+                while self.running and not self.stop_event.is_set():
 
                     remaining = (
                         deadline - time.monotonic()
@@ -502,7 +507,7 @@ class SourceMonitorWorker:
 
                         break
 
-                    time.sleep(
+                    self.stop_event.wait(
                         min(1, remaining)
                     )
 
@@ -527,6 +532,7 @@ class SourceMonitorWorker:
     def stop(self):
 
         self.running = False
+        self.stop_event.set()
 
     def get_statistics(self):
 

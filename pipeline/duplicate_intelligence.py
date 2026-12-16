@@ -70,7 +70,7 @@ def fingerprint(clip, samples=12):
     return dict(hash=digest, frames=frames, audio=audio, shingles=shingles, source=clip.get('source_url'), start=start,end=end)
 
 
-def compare(a,b):
+def compare(a,b,a_shingles=None):
     import numpy as np
     scores={}
     if a['hash']==b['hash']: scores['exact']=1.0
@@ -90,7 +90,9 @@ def compare(a,b):
         norms=np.linalg.norm(aa,axis=1)*np.linalg.norm(bb,axis=1)
         scores['audio']=float(np.mean(np.divide((aa*bb).sum(axis=1),norms,out=np.zeros(n),where=norms>0)))
     if a['shingles'] and b['shingles']:
-        x,y=set(a['shingles']),set(b['shingles']); scores['text']=len(x&y)/len(x|y)
+        x=a_shingles if a_shingles is not None else set(a['shingles'])
+        y=set(b['shingles'])
+        scores['text']=len(x&y)/len(x|y)
     return scores
 
 
@@ -110,6 +112,25 @@ class DuplicateIndex:
             row=c.execute("SELECT fingerprint FROM clip_fingerprints WHERE queue_id=?",(clip["id"],)).fetchone()
         return bool(row and json.loads(row["fingerprint"]).get("hash")==clip["video_hash"])
 
+    def fingerprinted_hashes(self, channel_id=None):
+        """Return {queue_id: video_hash} for stored fingerprints without re-decoding."""
+        with self.queue.connect() as c:
+            if channel_id is None:
+                rows=c.execute("SELECT queue_id, fingerprint FROM clip_fingerprints").fetchall()
+            else:
+                rows=c.execute(
+                    "SELECT f.queue_id, f.fingerprint FROM clip_fingerprints f "
+                    "JOIN publishing_queue q ON q.id=f.queue_id WHERE q.channel_id=?",
+                    (channel_id,)
+                ).fetchall()
+        out={}
+        for row in rows:
+            try:
+                out[row["queue_id"]]=json.loads(row["fingerprint"]).get("hash")
+            except (TypeError, ValueError):
+                continue
+        return out
+
     def inspect(self, clip, metadata=None, historical=False):
         """Persist assessment; existing review is preserved only for unchanged content."""
         with self.lock:
@@ -125,13 +146,49 @@ class DuplicateIndex:
                     fp=fingerprint(dict(clip, **{k:v for k,v in (metadata or {}).items() if k in ('start','end','transcript')}))
             if fp['hash']!=clip['video_hash']: raise ValueError('Queue hash mismatch')
             matches=[]
+            fp_shingles=set(fp['shingles']) if fp.get('shingles') else None
             with self.queue.connect() as c:
                 for prior in c.execute('SELECT f.queue_id,f.fingerprint FROM clip_fingerprints f JOIN publishing_queue q ON q.id=f.queue_id WHERE q.channel_id=? AND q.status!=\'rejected\' AND f.queue_id<? ORDER BY f.queue_id',(clip['channel_id'],clip['id'])):
-                    s=compare(fp,json.loads(prior['fingerprint']))
+                    s=compare(fp,json.loads(prior['fingerprint']),a_shingles=fp_shingles)
                     if suspected(s): matches.append(dict(queue_id=prior['queue_id'],scores=s))
+                matched_ids={m['queue_id'] for m in matches}
+                unfingerprinted_prior_ids=[]
+                unfingerprinted_uploaded_ids=[]
+                # Fallback exact-hash duplicate protection against historical records whose
+                # source media is missing and no full perceptual fingerprint was saved.
+                for prior_row in c.execute(
+                    "SELECT q.id, q.video_hash, q.status FROM publishing_queue q "
+                    "LEFT JOIN clip_fingerprints f ON f.queue_id=q.id "
+                    "WHERE q.channel_id=? AND q.status!='rejected' AND q.id<? AND f.queue_id IS NULL ORDER BY q.id",
+                    (clip['channel_id'],clip['id'])
+                ):
+                    unfingerprinted_prior_ids.append(prior_row['id'])
+                    if prior_row['status'] in ('uploaded','published','uploading'):
+                        unfingerprinted_uploaded_ids.append(prior_row['id'])
+                    if prior_row['id'] not in matched_ids and prior_row['video_hash']==fp['hash']:
+                        matches.append(dict(queue_id=prior_row['id'],scores={'exact':1.0}))
+                        matched_ids.add(prior_row['id'])
+                matches.sort(key=lambda m:m['queue_id'])
                 reviewed=bool(row and row['reviewed'] and json.loads(row['matches'])==matches and json.loads(row['fingerprint'])==fp)
                 c.execute('INSERT INTO clip_fingerprints VALUES (?,?,?,?) ON CONFLICT(queue_id) DO UPDATE SET fingerprint=excluded.fingerprint,matches=excluded.matches,reviewed=excluded.reviewed',(clip['id'],json.dumps(fp),json.dumps(matches),int(reviewed)))
+            self.last_assessment=dict(
+                incomplete_verification=bool(unfingerprinted_prior_ids),
+                unfingerprinted_prior_ids=unfingerprinted_prior_ids,
+                unfingerprinted_uploaded_ids=unfingerprinted_uploaded_ids,
+                coverage_status=('incomplete' if unfingerprinted_prior_ids else 'complete'),
+            )
             return dict(matches=matches,reviewed=reviewed)
+
+    def assess(self, clip, metadata=None, historical=False):
+        res = self.inspect(clip, metadata=metadata, historical=historical)
+        cov = getattr(self, 'last_assessment', {})
+        return dict(
+            res,
+            incomplete_verification=bool(cov.get('incomplete_verification', False)),
+            unfingerprinted_prior_ids=list(cov.get('unfingerprinted_prior_ids', [])),
+            unfingerprinted_uploaded_ids=list(cov.get('unfingerprinted_uploaded_ids', [])),
+            coverage_status=cov.get('coverage_status', 'complete'),
+        )
 
     def review(self, queue_id):
         with self.lock, self.queue.connect() as c:

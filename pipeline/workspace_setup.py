@@ -13,7 +13,7 @@ from pipeline.workspace_auth import ACCOUNT_FILE, NAME, account_record, inside, 
 ROOT_FILES = '''LICENSE analytics.py background_runner.py channel_profiles.py clipforge.py
 config.example.yaml creator_music.py dashboard.py duplicate_review.py main.py orchestrator.py
 processing_queue.py processing_worker.py publishing_service.py publishing_worker.py
-requirements.txt source_monitor.py upload_recovery.py clipforge_accounts.py'''.split()
+requirements.txt source_monitor.py upload_recovery.py clipforge_accounts.py requirements-creator.txt'''.split()
 PIPELINE_FILES = '''__init__ analytics application_lock audio_extraction automation_policy automation_ui
 backfill backlog_quality channel_connection channel_details channel_lifecycle channel_profiles
 content_analysis continuous_flow creative_editor creator_brand creator_edit creator_jobs

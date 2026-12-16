@@ -81,16 +81,20 @@ def revoke(root, name, config_path, config, configs, send=revoke_token):
     from pipeline.compliance_maintenance import checked_db, erase_authorized_analytics
     checked_db(root,name,config,configs)
     tokens = []
-    # Read and validate every existing credential before making any remote request.
-    for p in token_paths[:2]:
-        if not p.exists(): continue
-        try:
-            obj = read_token(p)
-            token = obj.get('refresh_token') or obj.get('token')
-            if not isinstance(token, str) or not token.strip(): raise ValueError()
-        except (OSError, ValueError, TokenStorageError):
-            raise ValueError('Saved authorization is unreadable; revoke via Google Account connections instead.') from None
-        if token not in tokens: tokens.append(token)
+    from pipeline.token_store import acquire_token_lock
+    # Read and validate every existing credential under its token lock before making any remote request.
+    with ExitStack() as tok_stack:
+        for p in sorted(token_paths[:2], key=str):
+            tok_stack.enter_context(acquire_token_lock(p))
+        for p in token_paths[:2]:
+            if not p.exists(): continue
+            try:
+                obj = read_token(p)
+                token = obj.get('refresh_token') or obj.get('token')
+                if not isinstance(token, str) or not token.strip(): raise ValueError()
+            except (OSError, ValueError, TokenStorageError):
+                raise ValueError('Saved authorization is unreadable; revoke via Google Account connections instead.') from None
+            if token not in tokens: tokens.append(token)
     if not tokens:
         raise ValueError('No saved token to revoke. Confirm remote access in Google Account connections.')
     # Fail closed before network activity; withdrawal also blocks new operational work.
@@ -107,7 +111,13 @@ def revoke(root, name, config_path, config, configs, send=revoke_token):
     except (OSError,ValueError,RuntimeError, sqlite3.Error):
         raise ValueError('Remote revocation confirmed; analytics removal incomplete. Uploads paused; saved tokens retained for local cleanup. Use offline maintenance and local disconnect.') from None
     try:
-        for p in token_paths: p.unlink(missing_ok=True)
+        from pipeline.youtube_schedule_status import clear_scan_cache
+        with ExitStack() as tok_stack:
+            for p in sorted(token_paths[:2], key=str):
+                tok_stack.enter_context(acquire_token_lock(p))
+            for p in token_paths:
+                p.unlink(missing_ok=True)
+        clear_scan_cache(config.get('youtube', {}).get('expected_channel_id'))
     except OSError:
         raise ValueError('Google confirmed revocation but local credential removal was incomplete. Uploads remain paused; retry local disconnect.') from None
     return confirmed

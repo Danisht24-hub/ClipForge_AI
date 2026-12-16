@@ -60,11 +60,14 @@ def retry(config,queue,logger):
     if not rows: return
     try: api=verified_api(config)
     except Exception: logger.warning('Optional playlist OAuth unavailable; uploads unaffected'); return
-    for row in rows:
-        clip=queue.get_clip(row['queue_id'])
-        if not clip or clip['channel_id']!=config['publishing'].get('channel_id','default') or clip.get('youtube_video_id')!=row['video_id']: continue
-        try: status=assign(api,config['youtube']['expected_channel_id'],row['playlist_id'],row['video_id']); error=None
-        except Exception as exc: status='pending'; error=type(exc).__name__
-        with queue.connect() as c:
-            c.execute('UPDATE playlist_assignments SET state=?,attempts=attempts+1,last_error=? WHERE queue_id=?',(status,error,row['queue_id']))
-        logger.info('Playlist queue %s: %s',row['queue_id'],status)
+    try:
+        for row in rows:
+            clip=queue.get_clip(row['queue_id'])
+            if not clip or clip['channel_id']!=config['publishing'].get('channel_id','default') or clip.get('youtube_video_id')!=row['video_id']: continue
+            try: status=assign(api,config['youtube']['expected_channel_id'],row['playlist_id'],row['video_id']); error=None
+            except Exception as exc: status='pending'; error=type(exc).__name__
+            with queue.connect() as c:
+                c.execute('UPDATE playlist_assignments SET state=?,attempts=attempts+1,last_error=? WHERE queue_id=?',(status,error,row['queue_id']))
+            logger.info('Playlist queue %s: %s',row['queue_id'],status)
+    finally:
+        if hasattr(api,'close'): api.close()

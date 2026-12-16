@@ -1,6 +1,5 @@
 """Creator Studio pages for the existing loopback-only dashboard."""
 from types import SimpleNamespace
-from python_multipart import parse_form
 import html
 import hmac
 import re
@@ -105,6 +104,10 @@ class CreatorUI:
             if len(raw)+len(files)>=40 or key in raw or key in files: raise ValueError('Invalid file field')
             field.file_object.seek(0); files[key]=SimpleNamespace(filename=name,file=field.file_object)
         try:
+            try:
+                from python_multipart import parse_form
+            except ImportError as exc:
+                raise RuntimeError('Creator Studio form uploads require python-multipart (`pip install -r requirements-creator.txt`).') from exc
             parse_form({'Content-Type':handler.headers['Content-Type'].encode('utf-8'),'Content-Length':str(length).encode('ascii')},handler.rfile,on_field,on_file)
             if not hmac.compare_digest(raw.get('token',''),self.app.token): raise ValueError('Invalid confirmation token')
             if raw.get('authorized')!='yes': raise ValueError('Rights confirmation required')

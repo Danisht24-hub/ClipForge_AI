@@ -22,8 +22,8 @@ def main():
             st=path.lstat()
             if path.is_symlink() or bool(getattr(st,'st_file_attributes',0)&0x400):
                 raise ValueError('Linked project or environment path refused')
-    if not all((root/n).is_file() for n in ('clipforge_accounts.py','clipforge.py','requirements.txt')):
-        raise ValueError('Use a complete, trusted ClipForge V1.10 source tree')
+    if not all((root/n).is_file() for n in ('clipforge_accounts.py','clipforge.py','requirements.txt','requirements-creator.txt')):
+        raise ValueError('Use a complete, trusted ClipForge V2.0.6 source tree')
     if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
         print('FFmpeg and ffprobe must be installed and on PATH. No system tools were installed.');return 1
     target=root/'.venv'; interpreter=target/('Scripts/python.exe' if os.name=='nt' else 'bin/python')
@@ -32,13 +32,13 @@ def main():
             print('No project virtual environment found. Review requirements.txt, then rerun with --install if desired.');return 1
         if sys.version_info[:2] != (3,11):
             raise ValueError('Use Python 3.11 for the new environment, matching the tested Windows baseline')
-        print('Creating a new isolated .venv and installing the existing requirements.txt from pip. Network access is required.',flush=True)
+        print('Creating a new isolated .venv and installing requirements.txt and requirements-creator.txt from pip. Network access is required.',flush=True)
         venv.EnvBuilder(with_pip=True).create(target)
-        subprocess.run([str(interpreter),'-m','pip','install','-r',str(root/'requirements.txt')],cwd=root,check=True)
+        subprocess.run([str(interpreter),'-m','pip','install','-r',str(root/'requirements.txt'),'-r',str(root/'requirements-creator.txt')],cwd=root,check=True)
     elif not interpreter.is_file():
         raise ValueError('Existing .venv is incomplete. Repair it explicitly; this tool will not replace it')
     elif args.repair:
-        subprocess.run([str(interpreter),'-m','pip','install','-r',str(root/'requirements.txt')],cwd=root,check=True)
+        subprocess.run([str(interpreter),'-m','pip','install','-r',str(root/'requirements.txt'),'-r',str(root/'requirements-creator.txt')],cwd=root,check=True)
     elif args.install:
         print('Existing environment preserved; no packages upgraded or replaced. Use --repair if an earlier installation was incomplete.')
     if args.install_tzdata:

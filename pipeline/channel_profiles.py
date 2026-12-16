@@ -61,17 +61,17 @@ def check_slot(root,name,channel=None):
     return name
 
 
-def create_profile(root, name, channel, template, max_per_day=3, interval_hours=4, *, require_consent=False, private_sources=False):
+def create_profile(root, name, channel, template, max_per_day=3, interval_hours=4, *, require_consent=False, private_sources=False, portable_paths=False):
     from pipeline.application_lock import ApplicationLock
     from pipeline.workspace_auth import no_links
     root=no_links(root); name=normalize_name(name)
     if not isinstance(channel,str) or not CHANNEL.fullmatch(channel): raise ValueError('Expected a YouTube UC channel ID')
     with ApplicationLock(root/'data'/'profile_creation.lock'):
         check_slot(root,name,channel)
-        return _create_profile(root,name,channel,template,max_per_day,interval_hours,require_consent=require_consent,private_sources=private_sources)
+        return _create_profile(root,name,channel,template,max_per_day,interval_hours,require_consent=require_consent,private_sources=private_sources,portable_paths=portable_paths)
 
 
-def _create_profile(root, name, channel, template, max_per_day=3, interval_hours=4, *, require_consent=False, private_sources=False):
+def _create_profile(root, name, channel, template, max_per_day=3, interval_hours=4, *, require_consent=False, private_sources=False, portable_paths=False):
     if not CHANNEL.fullmatch(channel): raise ValueError('Expected a YouTube UC channel ID')
     if type(max_per_day) is not int or not 1<=max_per_day<=20 or not 0<=interval_hours<=168:
         raise ValueError('Invalid upload limits')
@@ -87,11 +87,16 @@ def _create_profile(root, name, channel, template, max_per_day=3, interval_hours
     if require_consent:
         config['privacy_consent_required']=True
         config['source_acquisition']='legacy_development' if private_sources else 'local_only'
-    def path(*parts): return str(location.joinpath(*parts))
+    def path(*parts):
+        if portable_paths:
+            return ('data/profiles/' + name + '/' + '/'.join(parts)).replace('\\', '/')
+        return str(location.joinpath(*parts))
+    cred_client = ('credentials/profiles/' + name + '/client_secrets.json') if portable_paths else str(root/'credentials'/'profiles'/name/'client_secrets.json')
+    cred_token = ('credentials/profiles/' + name + '/token.json') if portable_paths else str(root/'credentials'/'profiles'/name/'token.json')
     config.setdefault('source_monitor',{}).update(enabled=False,sources_file=path('sources.yaml'),database_path=path('database','source_registry.db'))
     config.setdefault('processing',{}).update(enabled=False,auto_enqueue=False,auto_process=False,database_path=path('database','processing_queue.db'),workspace_directory=path('processing'),log_directory=path('logs','processing'),worker_id='worker-'+name)
     config.setdefault('publishing',{}).update(enabled=True,auto_approve=False,auto_upload=False,channel_id=name,database_path=path('database','publishing_queue.db'),storage_directory=path('publishing_store'),worker_lock=path('database','publishing_worker.lock'),log_directory=path('logs'),max_uploads_per_day=max_per_day,upload_interval_hours=interval_hours,privacy_status='private')
-    config.setdefault('youtube',{}).update(expected_channel_id=channel,client_secrets=str(root/'credentials'/'profiles'/name/'client_secrets.json'),token_path=str(root/'credentials'/'profiles'/name/'token.json'),privacy_status='private',notify_subscribers=False)
+    config.setdefault('youtube',{}).update(expected_channel_id=channel,client_secrets=cred_client,token_path=cred_token,privacy_status='private',notify_subscribers=False)
     config.setdefault('orchestrator',{}).update(enabled=False,instance_lock=path('database','orchestrator.lock'),state_file=path('database','orchestrator_state.json'),log_directory=path('logs','orchestrator'))
     config['orchestrator'].setdefault('services',{})['publishing_worker']=False
     config.setdefault('ingestion',{})['download_directory']=path('raw')

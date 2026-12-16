@@ -16,7 +16,7 @@ def doctor(config_path):
     from pipeline.source_config import SourceConfigManager
     settings=config.get('source_monitor',{})
     result={'python':sys.version.split()[0], 'ffmpeg':bool(shutil.which('ffmpeg')), 'ffprobe':bool(shutil.which('ffprobe'))}
-    result['dependencies']={name:importlib.util.find_spec(name) is not None for name in ('cv2','numpy','soundfile','faster_whisper','ctranslate2','yt_dlp','googleapiclient','httplib2','yaml')}
+    result['dependencies']={name:importlib.util.find_spec(name) is not None for name in ('cv2','numpy','soundfile','faster_whisper','ctranslate2','yt_dlp','googleapiclient','httplib2','yaml','python_multipart','PIL')}
     try:
         sources=SourceConfigManager(settings.get('sources_file','sources.yaml')).load()
         result['sources']={'total':len(sources),'enabled':sum(s.enabled for s in sources),'enabled_and_authorized':sum(s.enabled and s.reuse_authorized for s in sources)}

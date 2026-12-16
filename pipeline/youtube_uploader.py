@@ -1,5 +1,7 @@
 import time
 import hashlib
+import socket
+import httplib2
 
 from pathlib import Path
 from urllib.parse import urlparse
@@ -9,6 +11,39 @@ from googleapiclient.errors import HttpError
 
 from pipeline.youtube_auth import YouTubeAuth
 from pipeline.oauth_errors import AuthFailure
+
+
+class UploadPrestartError(RuntimeError):
+    """Error raised strictly before any upload data could reach or create a remote video."""
+
+    _clipforge_proven_not_started = True
+
+
+class UploadSessionRejectedError(UploadPrestartError):
+    """Resumable upload initiation returned an explicit 4xx client rejection."""
+
+    def __init__(self, status, message="Could not establish resumable upload session."):
+        super().__init__(message)
+        self.status = int(status)
+
+
+class UploadRateLimitError(UploadPrestartError):
+    """Resumable upload initiation returned explicit HTTP 429 rate limiting."""
+
+    def __init__(self, status=429, message="Upload session initiation rate-limited (HTTP 429).", retry_after=None):
+        super().__init__(message)
+        self.status = int(status)
+        self.retry_after = retry_after
+
+
+class UploadSessionAmbiguousError(RuntimeError):
+    """Upload initiation outcome is ambiguous (5xx/gateway/timeout/missing Location); require reconciliation."""
+
+    _clipforge_proven_not_started = False
+
+    def __init__(self, status=None, message="Ambiguous resumable upload session initiation response."):
+        super().__init__(message)
+        self.status = int(status) if status is not None else None
 
 
 class YouTubeUploader:
@@ -221,41 +256,51 @@ class YouTubeUploader:
         authorization_check=None
     ):
 
-        if self.youtube is None:
-            self.connect()
+        def _mark_prestart(exc):
+            try:
+                setattr(exc, "_clipforge_proven_not_started", True)
+            except (AttributeError, TypeError):
+                pass
 
-        video_path = self.verify_file(clip)
+        try:
+            if self.youtube is None:
+                self.connect()
 
-        body = self.prepare_metadata(clip)
+            video_path = self.verify_file(clip)
 
-        if recovery_state and recovery_state.get("privacy_status", "private") != body["status"]["privacyStatus"]:
-            raise RuntimeError("Upload privacy changed; reconcile the existing attempt first.")
+            body = self.prepare_metadata(clip)
 
-        if recovery_state and recovery_state.get("publish_at") != clip.get("_publish_at"):
-            raise RuntimeError("Scheduled publication changed; reconcile existing attempt.")
-        if clip.get("_publish_at"):
-            from datetime import datetime, timezone, timedelta
-            from pipeline.lifecycle import utc
-            if utc(clip["_publish_at"]) <= datetime.now(timezone.utc)+timedelta(minutes=1):
-                raise RuntimeError("Scheduled publication time is too close or already past.")
-        queue_id = clip.get("id")
+            if recovery_state and recovery_state.get("privacy_status", "private") != body["status"]["privacyStatus"]:
+                raise RuntimeError("Upload privacy changed; reconcile the existing attempt first.")
 
-        if recovery_manager is not None and queue_id is None:
-            raise ValueError("Queue ID is required for persistent recovery.")
+            if recovery_state and recovery_state.get("publish_at") != clip.get("_publish_at"):
+                raise RuntimeError("Scheduled publication changed; reconcile existing attempt.")
+            if clip.get("_publish_at"):
+                from datetime import datetime, timezone, timedelta
+                from pipeline.lifecycle import utc
+                if utc(clip["_publish_at"]) <= datetime.now(timezone.utc)+timedelta(minutes=1):
+                    raise RuntimeError("Scheduled publication time is too close or already past.")
+            queue_id = clip.get("id")
 
-        media = MediaFileUpload(
-            str(video_path),
-            mimetype="video/mp4",
-            chunksize=self.chunk_size,
-            resumable=True
-        )
+            if recovery_manager is not None and queue_id is None:
+                raise ValueError("Queue ID is required for persistent recovery.")
 
-        request = self.youtube.videos().insert(
-            part="snippet,status",
-            body=body,
-            media_body=media,
-            notifySubscribers=False
-        )
+            media = MediaFileUpload(
+                str(video_path),
+                mimetype="video/mp4",
+                chunksize=self.chunk_size,
+                resumable=True
+            )
+
+            request = self.youtube.videos().insert(
+                part="snippet,status",
+                body=body,
+                media_body=media,
+                notifySubscribers=False
+            )
+        except Exception as exc:
+            _mark_prestart(exc)
+            raise
 
         def check_authorization():
             if authorization_check is not None:
@@ -273,7 +318,11 @@ class YouTubeUploader:
 
         if recovery_state and recovery_state.get("session_uri"):
 
-            validate_session(recovery_state["session_uri"])
+            try:
+                validate_session(recovery_state["session_uri"])
+            except Exception as exc:
+                _mark_prestart(exc)
+                raise
             request.resumable_uri = recovery_state["session_uri"]
 
             request.resumable_progress = (
@@ -336,20 +385,68 @@ class YouTubeUploader:
 
         # Open and persist the session separately, before next_chunk can send media.
         if recovery_manager is not None and not request.resumable_uri:
-            check_authorization()
-            headers = dict(request.headers)
-            headers.update({
-                "X-Upload-Content-Type": media.mimetype(),
-                "X-Upload-Content-Length": str(media.size()),
-                "content-length": str(request.body_size),
-            })
-            resp, content = request.http.request(
-                request.uri, method=request.method, body=request.body, headers=headers
-            )
-            if resp.status != 200 or not resp.get("location"):
-                raise RuntimeError("Could not establish resumable upload session.")
-            validate_session(resp["location"])
-            request.resumable_uri = resp["location"]
+            try:
+                check_authorization()
+                headers = dict(request.headers)
+                headers.update({
+                    "X-Upload-Content-Type": media.mimetype(),
+                    "X-Upload-Content-Length": str(media.size()),
+                    "content-length": str(request.body_size),
+                })
+            except Exception as exc:
+                _mark_prestart(exc)
+                raise
+            try:
+                resp, _content = request.http.request(
+                    request.uri, method=request.method, body=request.body, headers=headers
+                )
+            except (httplib2.error.ServerNotFoundError, socket.gaierror, ConnectionRefusedError) as exc:
+                # Connect failed before reaching any HTTP handler; no remote video possible.
+                _mark_prestart(exc)
+                raise
+            except Exception as exc:
+                # Lost response, reset after send, TLS drop, or timeout during Step 1 POST:
+                # remote session creation cannot be disproved; require reconciliation.
+                recovery_manager.require_reconciliation(
+                    queue_id,
+                    f"Upload session initialization response lost ({type(exc).__name__})."
+                )
+                raise
+
+            status = int(resp.status)
+            if status == 429:
+                raw_retry = resp.get("retry-after") if hasattr(resp, "get") else None
+                retry_after = int(raw_retry) if isinstance(raw_retry, str) and raw_retry.strip().isdigit() else None
+                raise UploadRateLimitError(429, retry_after=retry_after)
+            if 400 <= status < 500 and status != 408:
+                raise UploadSessionRejectedError(status, f"Upload session initiation rejected (HTTP {status}).")
+            if status != 200:
+                # Temporary server / gateway / unexpected status (408, 500, 502, 503, 504, 3xx, 2xx!=200):
+                # upstream could have processed the request despite error status; reconcile safely.
+                recovery_manager.require_reconciliation(
+                    queue_id,
+                    f"Ambiguous upload session initiation status (HTTP {status})."
+                )
+                raise UploadSessionAmbiguousError(
+                    status,
+                    f"Ambiguous resumable upload session initiation status (HTTP {status})."
+                )
+            location = resp.get("location") if hasattr(resp, "get") else None
+            if not location:
+                recovery_manager.require_reconciliation(
+                    queue_id,
+                    "Upload session response (HTTP 200) omitted Location header."
+                )
+                raise UploadSessionAmbiguousError(200, "Could not establish resumable upload session (missing Location header).")
+            try:
+                validate_session(location)
+            except Exception:
+                recovery_manager.require_reconciliation(
+                    queue_id,
+                    "Upload session response returned invalid Location header."
+                )
+                raise UploadSessionAmbiguousError(200, "Unexpected upload session endpoint.") from None
+            request.resumable_uri = location
             persist_progress()
 
         while response is None:

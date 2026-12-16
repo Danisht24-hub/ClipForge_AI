@@ -62,7 +62,7 @@ def regenerate(config,queue_id=None,apply=False):
                 cfg['editing_v12']=dict(config.get('editing_v12',{}),enabled=True)
                 # A new path is mandatory. Keep the old queue record and fingerprint.
                 newdir=Path(proc['workspace_directory']).resolve()/'regenerated'/f"q{clip['id']}-{uuid.uuid4().hex[:10]}"/'clips'
-                r=render(cfg,raw,transcript,h,newdir); verify_media(r['video'],minimum=limits(cfg,j['source_id'])[0],maximum=limits(cfg,j['source_id'])[1]+.1,vertical=True)
+                r=render(cfg,raw,transcript,h,newdir); verify_media(r['video'],minimum=limits(cfg,j['source_id'])[0],maximum=limits(cfg,j['source_id'])[1]+10,vertical=True)
                 generator=MetadataGenerator(cfg.get('metadata',{})); kind=r['editing_evidence']['decision']['classification']['category']; item=generator.generate(r,h,category='irl' if kind=='sports' else kind,source_credit=clip.get('source_credit')); item.update(source_url=meta['video_url'],title=contextual_title(meta['title'],h['transcript'],kind,clip.get('source_credit')),editing_evidence=r['editing_evidence'])
                 if not queue.add_clip(item,channel_id=channel,auto_approve=False): raise ValueError('Exact duplicate already registered')
                 index_registered_metadata(queue,[item],channel)

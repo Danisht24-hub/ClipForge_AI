@@ -46,7 +46,8 @@ class CreatorJobs:
         # Scope workspace and assets by channel profile (never share credentials).
         self.config_hash=hashlib.sha256(self.config_path.read_bytes()).hexdigest()
         self.config=yaml.safe_load(self.config_path.read_text(encoding='utf-8-sig'))
-        self.raw=Path(self.config.get('paths',{}).get('raw','data/raw')).resolve()
+        from pipeline.channel_lifecycle import local_path
+        self.raw=local_path(self.root,self.config.get('paths',{}).get('raw','data/raw'))
         profile=str(self.config.get('publishing',{}).get('channel_id','default'))
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',profile): raise ValueError('Invalid channel profile')
         self.base=self.root/'data'/'creator_jobs'/profile; self.assets=self.root/'data'/'creator_assets'/profile
@@ -54,7 +55,7 @@ class CreatorJobs:
         for name in ('music','outros','brands'): (self.assets/name).mkdir(parents=True,exist_ok=True)
         from pipeline.music_library import seed
         seed(self.root, self.assets/'music')
-        self.clips=Path(self.config.get('pipeline',{}).get('paths',{}).get('clips','output/clips')).resolve()/'creator'
+        self.clips=local_path(self.root,self.config.get('pipeline',{}).get('paths',{}).get('clips','output/clips'))/'creator'
         self.lock=self.root/'data'/'creator_jobs'/'creator.lock'; self.processes={}; self.submit_lock=threading.RLock()
     def job(self,jid):
         if not ID.fullmatch(jid): raise ValueError('Invalid job ID')
@@ -71,7 +72,12 @@ class CreatorJobs:
                 proc=self.processes.get(path.parent.name)
                 if proc is not None and proc.poll() is not None and state['status'] in ('pending','running'):
                     state.update(status='failed',error='Worker exited before recording a result'); write_json(path,state)
-                elif proc is None and state['status'] in ('pending','running') and time.time()-path.stat().st_mtime>30:
+                if proc is not None and proc.poll() is not None:
+                    from pipeline.process_containment import close_process_job
+                    try: close_process_job(proc)
+                    except OSError: pass
+                    self.processes.pop(path.parent.name, None)
+                if proc is None and state['status'] in ('pending','running') and time.time()-path.stat().st_mtime>30:
                     guard=ApplicationLock(self.lock)
                     if guard.acquire():
                         try:
@@ -85,8 +91,13 @@ class CreatorJobs:
             except (OSError,ValueError,KeyError): continue
         return result
     def launch_worker(self,work,jid):
+        env=dict(os.environ,PYTHONUTF8='1',PYTHONIOENCODING='utf-8')
+        options={'creationflags':subprocess.CREATE_NEW_PROCESS_GROUP} if os.name=='nt' else {'start_new_session':True}
         with (work/'worker.log').open('ab') as log:
-            return subprocess.Popen([sys.executable,'-u','-m','pipeline.creator_jobs','--config',str(self.config_path),'--job',jid],cwd=self.root,stdout=log,stderr=subprocess.STDOUT)
+            proc=subprocess.Popen([sys.executable,'-u','-m','pipeline.creator_jobs','--config',str(self.config_path),'--job',jid],cwd=self.root,stdout=log,stderr=subprocess.STDOUT,env=env,**options)
+        from pipeline.process_containment import attach_process
+        attach_process(proc)
+        return proc
     def submit(self,raw,upload=None):
         with self.submit_lock:
             return self._submit(raw,upload)
@@ -97,7 +108,8 @@ class CreatorJobs:
         if raw.get('authorized')!='yes': raise ValueError('Confirm rights to process and reuse the input and any music/branding.')
         if hashlib.sha256(self.config_path.read_bytes()).hexdigest()!=self.config_hash: raise ValueError('Configuration changed; restart dashboard before submitting.')
         # Do not launch custom GPU work while the autonomous orchestrator holds its lock.
-        orch=ApplicationLock(self.config.get('orchestrator',{}).get('instance_lock','database/orchestrator.lock'))
+        from pipeline.channel_lifecycle import local_path
+        orch=ApplicationLock(local_path(self.root,self.config.get('orchestrator',{}).get('instance_lock','database/orchestrator.lock')))
         if not orch.acquire(): raise ValueError('Stop the autonomous orchestrator before starting a custom render.')
         orch.release()
         guard=ApplicationLock(self.lock)
@@ -199,7 +211,8 @@ def run_job(config_path,jid):
             time.sleep(.1)
         else: raise RuntimeError('Another creator job holds the lock')
         try:
-            orch=ApplicationLock(jobs.config.get('orchestrator',{}).get('instance_lock','database/orchestrator.lock'))
+            from pipeline.channel_lifecycle import local_path
+            orch=ApplicationLock(local_path(jobs.root,jobs.config.get('orchestrator',{}).get('instance_lock','database/orchestrator.lock')))
             if not orch.acquire(): raise RuntimeError('Autonomous orchestrator is running')
             resource=ApplicationLock(jobs.root/'data'/'shared_processing.lock')
             try:
@@ -229,7 +242,10 @@ def run_job(config_path,jid):
                     downloaded,download_info=VideoIngestion(settings).download(url); downloaded=Path(downloaded)
                     if download_info.get('id')!=info.get('id'): raise ValueError('Downloaded video identity differs')
                     if downloaded.suffix.lower()=='.mp4': shutil.copy2(downloaded,path)
-                    else: subprocess.run(['ffmpeg','-nostdin','-y','-i',str(downloaded),'-c:v','libx264','-c:a','aac',str(path)],check=True)
+                    else:
+                        from pipeline.process_containment import ffmpeg_timeout
+                        tx_timeout=ffmpeg_timeout(duration_seconds=info.get('duration'),media_path=downloaded,factor=1.5,overhead=900,min_seconds=1800,max_seconds=18000)
+                        subprocess.run(['ffmpeg','-nostdin','-y','-i',str(downloaded),'-c:v','libx264','-c:a','aac',str(path)],check=True,timeout=tx_timeout)
                 if not path.is_file(): raise ValueError('Input not found')
                 from pipeline.creative_editor import probe_duration
                 if not 0<probe_duration(path)<=14400: raise ValueError('Maximum input duration is four hours')

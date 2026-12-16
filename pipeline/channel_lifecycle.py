@@ -1,9 +1,13 @@
 """Local profile lifecycle. No social-media API mutations. Archive before erase."""
+import copy
 import os
 import json
+import ntpath
+import posixpath
+import re
 import sqlite3
 from contextlib import ExitStack, closing, contextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import yaml
 from pipeline.application_lock import ApplicationLock
 from pipeline.channel_profiles import NAME
@@ -40,8 +44,146 @@ def read_config(p):
     return c
 
 
-def local_path(root, value):
-    return (Path(root)/Path(value)).resolve()
+PORTABLE_ANCHOR_RE = re.compile(
+    r'(?:^|/)(data/profiles/[a-z][a-z0-9_-]{0,31}(?:/.*)?|credentials/profiles/[a-z][a-z0-9_-]{0,31}(?:/.*)?|data/creator_jobs/[a-z][a-z0-9_-]{0,31}(?:/.*)?|data/creator_assets/[a-z][a-z0-9_-]{0,31}(?:/.*)?)\Z'
+)
+
+
+def _split_portable_profile_anchor(raw):
+    text = str(raw).strip()
+    if not text or '\x00' in text:
+        raise ValueError('Invalid path')
+    posix_view = text.replace('\\', '/')
+    m = PORTABLE_ANCHOR_RE.search(posix_view)
+    if not m:
+        return None
+    rel = m.group(1)
+    if '..' in PurePosixPath(rel).parts:
+        raise ValueError('Unsafe parent traversal in profile path')
+    return rel
+
+
+def local_path(root, value, *, host_os=None):
+    root_path = Path(root).resolve()
+    active_os = host_os or os.name
+    text = str(value).strip()
+    if not text or '\x00' in text:
+        raise ValueError('Invalid configured path')
+    drive, _ = ntpath.splitdrive(text)
+    is_win_abs = bool(drive) or text.startswith(('\\\\', '//'))
+    is_posix_abs = posixpath.isabs(text)
+    if not is_win_abs and not is_posix_abs:
+        rel_posix = text.replace('\\', '/')
+        return (root_path / PurePosixPath(rel_posix)).resolve()
+
+    anchor = _split_portable_profile_anchor(text)
+    if anchor is not None:
+        foreign_syntax = (active_os != 'nt' and is_win_abs) or (active_os == 'nt' and not drive and is_posix_abs)
+        if foreign_syntax:
+            return (root_path / PurePosixPath(anchor)).resolve()
+        native = Path(text)
+        try:
+            native_res = native.resolve()
+        except OSError:
+            native_res = native.absolute()
+        if native_res.is_relative_to(root_path):
+            return native_res
+        parts = PurePosixPath(anchor).parts
+        profile_root = root_path / parts[0] / parts[1] / parts[2]
+        # Only re-anchor same-OS absolute paths when the old profile directory is gone and the moved profile exists under root.
+        anchor_token = '/' + '/'.join(parts[:3])
+        posix_norm = text.replace('\\', '/')
+        idx = posix_norm.rfind(anchor_token)
+        old_profile_dir = Path(text[:idx + len(anchor_token)]) if idx >= 0 else native.parent
+        if not old_profile_dir.exists() and profile_root.exists():
+            return (root_path / PurePosixPath(anchor)).resolve()
+        return native_res
+
+    if active_os != 'nt' and is_win_abs:
+        raise ValueError('Unportable Windows path cannot be accessed on POSIX host: ' + text)
+    if active_os == 'nt' and not drive and is_posix_abs:
+        raise ValueError('Unportable POSIX path cannot be accessed on Windows host: ' + text)
+    return Path(text).resolve()
+
+
+def resolve_config_paths(root, cfg):
+    """Resolve profile-owned paths for active host OS while leaving external storage intact."""
+    if not isinstance(cfg, dict):
+        return cfg
+    root_path = Path(root).resolve()
+    out = copy.deepcopy(cfg)
+    key_groups = (
+        ('source_monitor', ('sources_file', 'database_path')),
+        ('processing', ('database_path', 'workspace_directory', 'log_directory')),
+        ('publishing', ('database_path', 'storage_directory', 'worker_lock', 'log_directory')),
+        ('youtube', ('client_secrets', 'token_path')),
+        ('orchestrator', ('instance_lock', 'state_file', 'log_directory')),
+        ('ingestion', ('download_directory',)),
+    )
+    for sec, keys in key_groups:
+        section = out.get(sec)
+        if isinstance(section, dict):
+            for k in keys:
+                if section.get(k):
+                    section[k] = str(local_path(root_path, section[k]))
+    for paths_map in (out.get('paths'), (out.get('pipeline') or {}).get('paths')):
+        if isinstance(paths_map, dict):
+            for k, val in list(paths_map.items()):
+                if val:
+                    paths_map[k] = str(local_path(root_path, val))
+    return out
+
+
+def migrate_portable_paths(root, *, apply=False):
+    """Safely convert profile-owned absolute paths to portable relative POSIX paths while preserving external storage."""
+    root_path = Path(root).resolve()
+    configs = configurations(root_path)
+    report = {}
+    key_groups = (
+        ('source_monitor', ('sources_file', 'database_path')),
+        ('processing', ('database_path', 'workspace_directory', 'log_directory')),
+        ('publishing', ('database_path', 'storage_directory', 'worker_lock', 'log_directory')),
+        ('youtube', ('client_secrets', 'token_path')),
+        ('orchestrator', ('instance_lock', 'state_file', 'log_directory')),
+        ('ingestion', ('download_directory',)),
+    )
+    for name, cpath in configs.items():
+        cfg = read_config(cpath)
+        changes = 0
+        def _portable(val):
+            nonlocal changes
+            if not isinstance(val, str) or not val.strip():
+                return val
+            anchor = _split_portable_profile_anchor(val)
+            if anchor is not None and val != anchor:
+                changes += 1
+                return anchor
+            try:
+                resolved = local_path(root_path, val)
+                if resolved.is_relative_to(root_path):
+                    rel = resolved.relative_to(root_path).as_posix()
+                    if val != rel:
+                        changes += 1
+                        return rel
+            except ValueError:
+                pass
+            return val
+        for sec, keys in key_groups:
+            sec_map = cfg.get(sec)
+            if isinstance(sec_map, dict):
+                for k in keys:
+                    if k in sec_map:
+                        sec_map[k] = _portable(sec_map[k])
+        for pmap in (cfg.get('paths'), (cfg.get('pipeline') or {}).get('paths')):
+            if isinstance(pmap, dict):
+                for k, v in list(pmap.items()):
+                    pmap[k] = _portable(v)
+        if apply and changes and cpath.name == 'config.yaml':
+            with idle_guard(root_path, resolve_config_paths(root_path, cfg)):
+                from pipeline.automation_ui import write_yaml
+                write_yaml(cpath, cfg)
+        report[name] = changes
+    return report
 
 
 def lock_paths(root, c):
@@ -226,6 +368,19 @@ def _purge(root,name,path,c,trees):
                 item=Path(base)/filename
                 if item==path or item in locks: continue
                 if linked(item): raise ValueError('Unsafe file encountered; deletion stopped')
+                if filename in ('token.json', 'playlist_token.json'):
+                    from pipeline.token_store import acquire_token_lock
+                    from pipeline.youtube_schedule_status import clear_scan_cache
+                    with acquire_token_lock(item):
+                        item.unlink()
+                    lock_stub = Path(str(item) + '.lock')
+                    if lock_stub.is_file() and not linked(lock_stub):
+                        lock_stub.unlink(missing_ok=True)
+                    clear_scan_cache(c.get('youtube', {}).get('expected_channel_id'))
+                    continue
+                if filename in ('token.json.lock', 'playlist_token.json.lock'):
+                    item.unlink()
+                    continue
                 item.unlink()
             for d in dirs:
                 item=Path(base)/d

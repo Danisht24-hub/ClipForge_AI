@@ -101,9 +101,52 @@ def run_once(root,raw,dbpath,jobs):
     return report
 
 
+def recover_stale(dbpath,jobs):
+    """Safely reconcile or release interrupted claimed/review_required inbox items.
+
+    Completed jobs retain their completion mark cleanly; active pending/running jobs
+    and active submissions are preserved untouched; failed, cancelled, or orphan
+    claims with no running worker are released for explicit re-run.
+    """
+    from pipeline.creator_jobs import read_json
+    report={'reclaimed':[],'marked_completed':[],'kept_active':[],'kept_review':[]}
+    if not Path(dbpath).is_file():
+        return report
+    with closing(sqlite3.connect(dbpath,timeout=5)) as db:
+        rows=db.execute("SELECT sha256,state,job_id FROM inbox WHERE state IN ('claimed','review_required')").fetchall()
+        with db:
+            for sha,state,jid in rows:
+                resolved_jid=jid or existing_job(jobs,sha)
+                if not resolved_jid:
+                    if state=='claimed':
+                        db.execute("DELETE FROM inbox WHERE sha256=?",(sha,))
+                        report['reclaimed'].append({'sha256':sha,'reason':'no_job_created'})
+                    else:
+                        report['kept_review'].append({'sha256':sha,'reason':'missing_job'})
+                    continue
+                try:
+                    jdir=jobs.job(resolved_jid)
+                    st=read_json(jdir/'state.json')
+                    jstatus=st.get('status')
+                except (OSError,ValueError,KeyError):
+                    jstatus=None
+                    st={}
+                if jstatus in ('pending','running'):
+                    report['kept_active'].append({'sha256':sha,'job_id':resolved_jid,'status':jstatus})
+                elif jstatus=='completed' and st.get('clips'):
+                    db.execute("UPDATE inbox SET state='completed',job_id=? WHERE sha256=?",(resolved_jid,sha))
+                    report['marked_completed'].append({'sha256':sha,'job_id':resolved_jid})
+                elif jstatus in (None,'failed','cancelled','no_clips_generated'):
+                    db.execute("DELETE FROM inbox WHERE sha256=?",(sha,))
+                    report['reclaimed'].append({'sha256':sha,'job_id':resolved_jid,'status':jstatus or 'missing_state'})
+                else:
+                    report['kept_review'].append({'sha256':sha,'job_id':resolved_jid,'status':jstatus})
+    return report
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action',choices=('authorize','run'));p.add_argument('--project',type=Path,default=ROOT)
+    p.add_argument('action',choices=('authorize','run','recover'));p.add_argument('--project',type=Path,default=ROOT)
     p.add_argument('--profile',required=True);p.add_argument('--file');p.add_argument('--confirm-rights',action='store_true')
     a=p.parse_args();root=no_links(a.project.absolute());os.chdir(root)
     # Always import engine code from this exact installation, not another workspace.
@@ -124,6 +167,9 @@ def main():
         jobs=CreatorJobs(root,path)
         db=inside(root,jobs.base/'inbox.sqlite3')
         with ApplicationLock(inside(root,jobs.base/'inbox.lock')):
+            if a.action=='recover':
+                result=recover_stale(db,jobs)
+                print(json.dumps(result,indent=2));return 0
             result=run_once(root,raw,db,jobs)
         print(json.dumps(result,indent=2));return int(bool(result['review_required']))
 

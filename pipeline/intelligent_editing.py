@@ -7,8 +7,17 @@ import re
 import subprocess
 from pathlib import Path
 
-VERSION = '1.2.0-alpha'
+VERSION = '2.0.6'
 EVIDENCE_VERSION = 1
+LAYOUT_ALIASES = {
+    'face_guided_crop': 'smart_crop',
+    'blurred_background_fallback': 'blurred_background',
+}
+
+
+def canonical_layout(layout):
+    """Map renderer fallback names onto canonical layout names."""
+    return LAYOUT_ALIASES.get(layout, layout)
 CUES = {
     'sports': r'\b(tennis|basketball|football|soccer|cricket|boxing|wrestling|wwe|wrestlemania|cheese rolling|cheese rolling race|manchester united|man united|on the court|real life sport)\b',
     'irl': r'\b(irl|in real life|vlog|travel|street interview|walking tour|travel vlog|in person|meet and greet)\b',
@@ -88,7 +97,7 @@ def _opencv_sample_quality(path, start, duration, count=8, layout=None):
             height=170 if vertical else 96
             small=cv2.resize(frame,(96,height),interpolation=cv2.INTER_AREA)
             gray=cv2.cvtColor(small,cv2.COLOR_BGR2GRAY)
-            if _frame_usable(gray,vertical and layout=='blurred_background'): good+=1
+            if _frame_usable(gray,vertical and canonical_layout(layout)=='blurred_background'): good+=1
     finally: cap.release()
     passed=read>=math.ceil(count*.75) and good>=math.ceil(count*.75)
     if not passed:
@@ -119,7 +128,7 @@ def ffmpeg_sample_quality(path,start,duration,count=8,layout=None):
             gray=np.frombuffer(result.stdout,dtype=np.uint8)
             if gray.size!=96*height: continue
             read+=1
-            if _frame_usable(gray.reshape(height,96),vertical and layout=='blurred_background'): good+=1
+            if _frame_usable(gray.reshape(height,96),vertical and canonical_layout(layout)=='blurred_background'): good+=1
         except (OSError,subprocess.SubprocessError): continue
     return {'samples':count,'readable':read,'usable':good,'vertical':vertical,'pass':read>=math.ceil(count*.75) and good>=math.ceil(count*.75),'backend':'ffmpeg','metric':'spatial-detail-v2'}
 
@@ -270,8 +279,21 @@ def watermark(path,asset,video,opacity=.70):
     width=max(16,int(video.get('width',1080)*.105)//2*2); margin=max(8,int(video.get('width',1080)*.035))
     tmp=path.with_name(path.stem+'.watermark.tmp.mp4')
     graph=f'[1:v]scale={width}:-2,format=rgba,colorchannelmixer=aa={opacity}[wm];[0:v][wm]overlay={margin}:{margin}:eof_action=repeat[v]'
+    primary=video.get('encoder','libx264')
+    def encode_args(enc):
+        if enc=='h264_nvenc':
+            return ['-c:v','h264_nvenc','-preset',str(video.get('gpu_preset','p4')),'-cq',str(video.get('gpu_cq',21))]
+        return ['-c:v','libx264','-threads','2','-preset',str(video.get('cpu_preset','fast')),'-crf',str(video.get('cpu_crf',20))]
+    base_cmd=['ffmpeg','-v','error','-nostdin','-y','-i',str(path),'-i',str(asset),'-filter_complex_threads','2','-filter_complex',graph,'-map','[v]','-map','0:a:0?']
+    tail_cmd=['-pix_fmt','yuv420p','-c:a','copy','-movflags','+faststart',str(tmp)]
     try:
-        subprocess.run(['ffmpeg','-v','error','-nostdin','-y','-i',str(path),'-i',str(asset),'-filter_complex_threads','2','-filter_complex',graph,'-map','[v]','-map','0:a:0?','-c:v','libx264','-threads','2','-preset','fast','-crf','20','-pix_fmt','yuv420p','-c:a','copy','-movflags','+faststart',str(tmp)],check=True,timeout=900)
+        try:
+            subprocess.run(base_cmd+encode_args(primary)+tail_cmd,check=True,timeout=900)
+        except subprocess.CalledProcessError:
+            if primary!='libx264':
+                subprocess.run(base_cmd+encode_args('libx264')+tail_cmd,check=True,timeout=900)
+            else:
+                raise
         tmp.replace(path)
     finally: tmp.unlink(missing_ok=True)
 
@@ -316,12 +338,13 @@ def render(config,video_path,transcript,highlight,output_directory):
             from PIL import Image
             with Image.open(asset) as im: im.verify()
             c['_inline_watermark']={'path':str(asset),'opacity':opacity}
-        except (OSError,ValueError,TypeError):
+        except (ImportError,OSError,ValueError,TypeError):
             decision['review_reasons'].append('watermark rendering failed')
     # Background is blurred anyway: filter at reduced resolution, then scale up.
     c['layout']['fast_background']=True
     result=CreativeVideoEditor(c).render_clip(video_path,transcript,highlight,output_directory)
-    try: output_visual=sample_quality(result['video'],0,result['duration'],layout=result['layout'])
+    canonical=canonical_layout(result['layout'])
+    try: output_visual=sample_quality(result['video'],0,result['duration'],layout=canonical)
     except Exception: output_visual={'pass':False}
     if not output_visual.get('pass'): decision['review_reasons'].append('rendered visual samples insufficient')
     # Check source speech/audio before music so a music bed cannot mask silence.
@@ -367,9 +390,54 @@ def render(config,video_path,transcript,highlight,output_directory):
             decision['review_reasons'].append('configured outro rendering failed')
         finally: temp.unlink(missing_ok=True)
     if opts.get('require_manual_review') is True: decision['review_reasons'].append('manual review configured')
-    evidence=dict(version=EVIDENCE_VERSION,channel=c.get('publishing',{}).get('channel_id','default'),source_url=source.get('url'),sha256=digest(result['video']),decision=decision,output_visual=output_visual,output_audio=audio,music=music,branding=branding,actual_layout=result['layout'],passed=not decision['review_reasons'])
+    evidence=dict(version=EVIDENCE_VERSION,channel=c.get('publishing',{}).get('channel_id','default'),source_url=source.get('url'),sha256=digest(result['video']),decision=decision,output_visual=output_visual,output_audio=audio,music=music,branding=branding,actual_layout=canonical,rendered_layout=result['layout'],passed=not decision['review_reasons'])
     path=evidence_path(result['video']); tmp=path.with_suffix('.tmp'); tmp.write_text(json.dumps(evidence,indent=2),encoding='utf-8'); tmp.replace(path)
     result['editing_evidence']=evidence; return result
+
+
+def record_render_evidence(config, result, source_url=None):
+    """Validate an already-rendered clip and write genuine .editing.json sidecar evidence."""
+    opts=config.get('editing_v12',{})
+    creator=config.get('creator_job',{})
+    out=Path(result['video'])
+    duration=float(result.get('rendered_duration') or result['duration'])
+    canonical=canonical_layout(result.get('layout'))
+    reasons=[]
+    try: output_visual=sample_quality(out,0,duration,layout=canonical)
+    except Exception: output_visual={'pass':False}
+    if not output_visual.get('pass') or not output_visual.get('vertical'):
+        reasons.append('rendered visual samples insufficient')
+    audio=audio_quality(out)
+    if not audio.get('pass'):
+        reasons.append('rendered audio mostly silent or unreadable')
+    if canonical not in ('blurred_background','original','smart_crop','center_crop','gaming_split'):
+        reasons.append('unsupported rendered layout')
+    if opts.get('require_manual_review') is True:
+        reasons.append('manual review configured')
+    decision={
+        'source':'creator_studio',
+        'requested_layout':creator.get('layout',canonical),
+        'layout':canonical,
+        'classification':{'category':result.get('category') or creator.get('category','general'),'confidence':'explicit','reason':'creator studio configuration'},
+        'review_reasons':reasons,
+    }
+    evidence=dict(
+        version=EVIDENCE_VERSION,
+        channel=config.get('publishing',{}).get('channel_id','default'),
+        source_url=source_url,
+        sha256=digest(out),
+        decision=decision,
+        output_visual=output_visual,
+        output_audio=audio,
+        music={'applied':bool(creator.get('music')) and not creator.get('music_disabled')},
+        branding={'applied':bool(creator.get('outro') or creator.get('brand'))},
+        actual_layout=canonical,
+        rendered_layout=result.get('layout'),
+        passed=not reasons,
+    )
+    path=evidence_path(out); tmp=path.with_suffix('.tmp'); tmp.write_text(json.dumps(evidence,indent=2),encoding='utf-8'); tmp.replace(path)
+    result['editing_evidence']=evidence
+    return evidence
 
 
 def eligible(config,clip):

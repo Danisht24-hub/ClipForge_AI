@@ -62,12 +62,16 @@ def execute_job(
         exist_ok=True
     )
 
-    with open(
-        config_path,
+    p = Path(config_path).resolve()
+    with p.open(
         encoding="utf-8"
     ) as file:
 
-        config = yaml.safe_load(file)
+        raw_config = yaml.safe_load(file)
+
+    from pipeline.channel_lifecycle import resolve_config_paths
+    root_dir = p.parents[3] if (p.parent.parent.name == "profiles" and p.parent.parent.parent.name == "data") else p.parent
+    config = resolve_config_paths(root_dir, raw_config)
 
     from pipeline.local_source_policy import require_remote
     require_remote(config)
