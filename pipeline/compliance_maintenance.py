@@ -42,8 +42,13 @@ def expire_identity(root,name,now=None):
 
 def maintain_profile(root,name,c,configs,now=None):
     cfg=profile_config(root,name,c,configs)
-    return {'analytics_removed':prune(cfg,now)['removed'],
-            'expired_identity_removed':expire_identity(root,name,now)}
+    result = {'analytics_removed':prune(cfg,now)['removed'],
+              'expired_identity_removed':expire_identity(root,name,now)}
+    from pipeline.api_data_retention import expire_settled_public_uploads
+    expiry=expire_settled_public_uploads(root,cfg,now)
+    if expiry['applicable']:
+        result.update(settled_metadata_expired=expiry['expired'], metadata_review_required=expiry['held'])
+    return result
 
 
 def erase_authorized_analytics(root,name,c,configs):

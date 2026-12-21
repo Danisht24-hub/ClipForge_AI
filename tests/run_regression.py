@@ -29,7 +29,7 @@ SUITES = [
     'test_v19_ui.py', 'test_v110_release.py', 'test_v2_consolidated.py', 'test_v2_linux_profiles.py',
     'test_v2_windows_repair.py', 'test_v2_windows_final.py', 'test_v2_oauth_provision.py',
     'test_v2_private_sources.py', 'test_v206_stability_repair.py',
-    'test_channel_flow_repair.py', 'test_uncategorized_full_frame.py',
+    'test_channel_flow_repair.py', 'test_uncategorized_full_frame.py', 'test_public_api_data_expiry.py',
 ]
 
 UNITTEST_SKIP_RE = re.compile(r'OK\s*\((?:.*?\bskipped=(\d+))')
