@@ -2,6 +2,10 @@
 
 ### AI-Powered Video Clipping and Automated Publishing Framework
 
+**Project website:** [ClipForge AI](https://danisht24-hub.github.io/ClipForge_AI/) · **[Download and release status](https://danisht24-hub.github.io/ClipForge_AI/download.html)** · [GitHub releases](https://github.com/Danisht24-hub/ClipForge_AI/releases)
+
+The Windows RC5 installer remains a private, unsigned evaluation build. No public installer is available yet. The original project code is all rights reserved; third-party components retain their own licenses.
+
 ![Version](https://img.shields.io/badge/version-2.0.6-blue)
 ![Python](https://img.shields.io/badge/Python-3.11-blue?logo=python)
 ![FFmpeg](https://img.shields.io/badge/FFmpeg-Video%20Processing-green?logo=ffmpeg)
