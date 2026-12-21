@@ -1,6 +1,6 @@
 # ClipForge AI
 
-[![ClipForge AI — Long videos. Short stories.](docs/assets/social-preview.png)](https://danisht24-hub.github.io/ClipForge_AI/)
+[![ClipForge AI — Make the moment count.](docs/assets/social-preview.png)](https://danisht24-hub.github.io/ClipForge_AI/)
 
 **AI-powered desktop video clipping, local editing and authorized publishing.**
 
@@ -46,7 +46,7 @@
 - [Current limitations](#current-limitations)
 - [License](LICENSE)
 
-The banner includes illustrative creator footage, not a screenshot of the application. The source is all rights reserved; third-party components retain their applicable licenses.
+The new website uses original illustrative film artwork and a creator footage comparison, not a screenshot of the application. The source is all rights reserved; third-party components retain their applicable licenses.
 
 ---
 
