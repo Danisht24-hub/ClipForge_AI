@@ -9,7 +9,7 @@ import types
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from pipeline.oauth_errors import (AuthFailure, ConnectionBackoff, classify, describe,
+from pipeline.oauth_errors import (AuthFailure, GrantUnavailable, ConnectionBackoff, classify, describe,
                                    refresh_state, http_state, worker_status, MESSAGES)
 from pipeline.channel_connection import (start_verification, connection_status,
                                          verified_destination)
@@ -110,7 +110,8 @@ def sdk_checks():
         from pipeline.token_store import acquire_token_lock, inprocess_token_mutex
         auth_module=types.ModuleType('fixture_auth')
         auth_module.__dict__.update(acquire_token_lock=acquire_token_lock, inprocess_token_mutex=inprocess_token_mutex)
-        auth_module.__dict__.update(Path=Path,AuthFailure=AuthFailure,refresh_state=refresh_state,
+        auth_module.__dict__.update(Path=Path,AuthFailure=AuthFailure,GrantUnavailable=GrantUnavailable,refresh_state=refresh_state,
+                                    confirmed_grant_loss=lambda err:isinstance(err,RefreshError) and any(isinstance(a,dict) and a.get('error')=='invalid_grant' for a in err.args),
                                     RefreshError=RefreshError,Request=Mock(),Credentials=Mock(),InstalledAppFlow=Mock(),build=Mock())
         node=next(n for n in ast.parse((ROOT/'pipeline/youtube_auth.py').read_text()).body if isinstance(n,ast.ClassDef) and n.name=='YouTubeAuth')
         exec(compile(ast.Module(body=[node],type_ignores=[]),'<production auth class>','exec'),auth_module.__dict__)

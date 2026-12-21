@@ -28,6 +28,25 @@ class AuthFailure(RuntimeError):
         super().__init__(MESSAGES[self.state])
 
 
+class GrantUnavailable(AuthFailure):
+    """Google rejected a refresh grant; never use a generic 401 as proof."""
+    def __init__(self):
+        super().__init__('reconnect_required')
+
+
+def confirmed_grant_loss(error):
+    if isinstance(error, GrantUnavailable):
+        return True
+    try:
+        from google.auth.exceptions import RefreshError
+    except ImportError:
+        return False
+    if not isinstance(error, RefreshError) or getattr(error,'retryable',False):
+        return False
+    return any(isinstance(a,dict) and a.get('error')=='invalid_grant'
+               and a.get('error_subtype')!='invalid_rapt' for a in error.args)
+
+
 def refresh_state(error):
     # Google RefreshError normally provides a JSON dict in its arguments. Older
     # SDKs may only provide a string. Match known codes, never surface the text.

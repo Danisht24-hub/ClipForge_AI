@@ -24,6 +24,8 @@ def accepted(config):
 
 
 def allowed(config):
+    if config.get('oauth_grant_review_required') is True:
+        return False
     # Missing flag means a pre-existing developer profile. Any value other than
     # explicit False (including malformed YAML) fails closed for enrolled profiles.
     from pipeline.local_source_policy import local_only
@@ -37,6 +39,8 @@ def require(config):
 
 
 def acknowledge(config):
+    if config.get('oauth_grant_review_required') is True:
+        raise ValueError('Stop the profile and complete local disconnect before acknowledging again.')
     config['privacy_notice'] = {'version': NOTICE_VERSION, 'acknowledged': True,
                                 'acknowledged_at': datetime.now(timezone.utc).isoformat(timespec='seconds')}
 
