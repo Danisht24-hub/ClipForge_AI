@@ -51,6 +51,11 @@ def account_command(root, operation, *, workspace=None, parent=None, port=8872):
         return base + ['launch','--open-browser','--workspace',str(workspace),'--port',str(port_number(port))]
     if operation in ('change-password','reset-password'):
         return base + [operation,'--workspace',str(workspace)]
+    if operation == 'delete-workspace':
+        from pipeline.release_guard import MARKER
+        if not (workspace/MARKER).is_file():
+            raise ValueError('Only restricted managed workspaces support this operation.')
+        return [sys.executable,str(root/'tools/workspace_erase.py'),'--workspace',str(workspace),'--apply','--revoke-and-erase']
     raise ValueError('Unknown account operation')
 
 
@@ -165,6 +170,7 @@ def main():
             else:
                 command=account_command(ROOT,operation,workspace=selected(),port=port.get())
             if operation in ('change-password','reset-password') and not messagebox.askokcancel('Stop the workspace first','Close this workspace and stop its workers before account maintenance. Continue?',parent=app):return
+            if operation=='delete-workspace' and not messagebox.askokcancel('Permanently delete selected workspace','Stop all its workers and close Master first. This removes ALL files and media in the selected workspace after Google grant review. Remote videos and external files remain. Shared Google grants may affect other installations. Continue to confirmation?',parent=app):return
             proc=run_console(command);status.set('Workspace command started. Check the terminal for setup or sign-in instructions.')
             if operation=='register':app.after(1000,lambda:watch_registration(proc,folder,before,time.monotonic()+610))
         except (ValueError,OSError,RuntimeError) as e:messagebox.showerror('Could not start',str(e),parent=app)
@@ -176,6 +182,7 @@ def main():
     ttk.Button(row,text='Open in browser',command=open_workspace).pack(side='left')
     row2=ttk.Frame(frame);row2.pack(fill='x',pady=4)
     ttk.Button(row2,text='Change password',command=lambda:perform('change-password')).pack(side='left',padx=(0,6));ttk.Button(row2,text='Local password reset',command=lambda:perform('reset-password')).pack(side='left',padx=6)
+    ttk.Button(row2,text='Delete workspace…',command=lambda:perform('delete-workspace')).pack(side='left',padx=6)
     original=ttk.LabelFrame(frame,text='Original installation (separate channels and history)',padding=8);original.pack(fill='x',pady=(10,2))
     def open_original():
         if not port_is_open(8772):
