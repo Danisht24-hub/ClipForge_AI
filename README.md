@@ -1,18 +1,56 @@
 # ClipForge AI
 
-### AI-Powered Video Clipping and Automated Publishing Framework
+[![ClipForge AI — Long videos. Short stories.](docs/assets/social-preview.png)](https://danisht24-hub.github.io/ClipForge_AI/)
 
-**Project website:** [ClipForge AI](https://danisht24-hub.github.io/ClipForge_AI/) · **[Download and release status](https://danisht24-hub.github.io/ClipForge_AI/download.html)** · [GitHub releases](https://github.com/Danisht24-hub/ClipForge_AI/releases)
+**AI-powered desktop video clipping, local editing and authorized publishing.**
 
-The Windows RC5 installer remains a private, unsigned evaluation build. No public installer is available yet. The original project code is all rights reserved; third-party components retain their own licenses.
+[**Website**](https://danisht24-hub.github.io/ClipForge_AI/) · [**Windows release status**](https://danisht24-hub.github.io/ClipForge_AI/download.html) · [Workflow guide](https://danisht24-hub.github.io/ClipForge_AI/guide.html) · [Website repository](https://github.com/Danisht24-hub/clipforge-ai-site) · [Releases](https://github.com/Danisht24-hub/ClipForge_AI/releases)
 
-![Version](https://img.shields.io/badge/version-2.0.6-blue)
+![Version](https://img.shields.io/badge/version-2.0.6_RC5-84e9c1)
 ![Python](https://img.shields.io/badge/Python-3.11-blue?logo=python)
-![FFmpeg](https://img.shields.io/badge/FFmpeg-Video%20Processing-green?logo=ffmpeg)
+![FFmpeg](https://img.shields.io/badge/FFmpeg-video_processing-green?logo=ffmpeg)
 ![CUDA](https://img.shields.io/badge/NVIDIA-CUDA-76B900?logo=nvidia)
-![SQLite](https://img.shields.io/badge/Database-SQLite-blue?logo=sqlite)
-![YouTube](https://img.shields.io/badge/YouTube-Data%20API%20v3-red?logo=youtube)
-![Status](https://img.shields.io/badge/Status-Maintenance%20Build%20(Local%20Alpha)-orange)
+![SQLite](https://img.shields.io/badge/SQLite-local_database-blue?logo=sqlite)
+![YouTube](https://img.shields.io/badge/YouTube-Data_API_v3-red?logo=youtube)
+![Status](https://img.shields.io/badge/status-private_evaluation-orange)
+
+## What ClipForge does
+
+| Create | Control | Publish |
+| --- | --- | --- |
+| Local speech transcription and candidate highlight detection | Local workspace accounts and independent channel profiles | Persistent publishing queue and scheduling controls |
+| Vertical framing, captions and CPU/GPU rendering | Local previews, duplicate checks and storage management | Optional authorized YouTube connection |
+
+**Local-first:** media, workspace settings, and processing files remain on the device. Authorized publishing and dependency/model downloads require network access. There is no hosted account or cross-device sync.
+
+## Release status
+
+**V2.0.6 RC5 · Windows private evaluation.** The owner has reported local installation and real CPU pipeline acceptance. The installer is unsigned and not publicly available. Fresh-machine validation, production OAuth, API-data lifecycle, licensing and signing gates remain outstanding. See [release evidence](RELEASE_EVIDENCE.txt) and [release gates](RELEASE_GATES.txt).
+
+| Component | Status |
+| --- | --- |
+| Desktop candidate | Private evaluation |
+| Local transcription and rendering | Tested on developer PC |
+| Public informational website | Available |
+| Public EXE download | Not yet available |
+| Production YouTube integration | Under validation |
+
+## Project navigation
+
+- [System architecture](#system-architecture)
+- [Technology stack](#technology-stack)
+- [Development installation](#installation)
+- [Usage](#usage)
+- [Publishing queue](#publishing-queue)
+- [Responsible use](#responsible-use)
+- [Current limitations](#current-limitations)
+- [License](LICENSE)
+
+The banner includes illustrative creator footage, not a screenshot of the application. The source is all rights reserved; third-party components retain their applicable licenses.
+
+---
+
+## Developer documentation
 
 ClipForge AI is a modular, AI-powered video processing and publishing
 framework designed to transform long-form videos into short-form
@@ -25,8 +63,6 @@ integration into a unified pipeline.
 
 ClipForge AI is designed for local execution, with online connectivity
 required primarily for remote video ingestion and publishing.
-
----
 
 ## Advanced local alpha (Phases 23–30)
 
@@ -627,7 +663,7 @@ See [ROADMAP.md](ROADMAP.md) for detailed development plans.
 
 ## License
 
-The repository does not currently contain a standard software license. No general reuse permission is asserted here; see the existing LICENSE file.
+The original ClipForge AI source code is all rights reserved. Third-party components retain their applicable licenses; see the repository notice. No general reuse permission is asserted.
 
 See [LICENSE](LICENSE) for details.
 
