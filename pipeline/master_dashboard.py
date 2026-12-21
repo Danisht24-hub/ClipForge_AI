@@ -63,7 +63,7 @@ def update_config(app,change):
 
 class Master:
     def __init__(self,root,port=8772):
-        self.root=Path(root).resolve(); self.port=port; self.apps={}; self.servers={}; self.schedule_snapshots={}; self.token=secrets.token_urlsafe(32); self.lock=threading.RLock(); self.message=''; self.desired=set(); self.restart_after={}; self.restart_delay={}; self.shutdown_event=threading.Event(); self.next_port=port+1; self.request_gates={}; self.retention_next=0; self.authorization_check_next=time.monotonic()+6*3600
+        self.root=Path(root).resolve(); self.port=port; self.apps={}; self.servers={}; self.schedule_snapshots={}; self.token=secrets.token_urlsafe(32); self.lock=threading.RLock(); self.message=''; self.desired=set(); self.restart_after={}; self.restart_delay={}; self.shutdown_event=threading.Event(); self.next_port=port+1; self.request_gates={}; self.retention_next=0; self.authorization_check_next=time.monotonic()+3600
         self.workspace_auth = WorkspaceAuth.load(self.root)
         try: self.refresh()
         except BaseException:
@@ -77,7 +77,7 @@ class Master:
                     self.retention_next = time.monotonic()+3600
                     self.maintain_archived_caches()
                 if time.monotonic() >= self.authorization_check_next:
-                    self.authorization_check_next=time.monotonic()+6*3600
+                    self.authorization_check_next=time.monotonic()+3600
                     self.revalidate_local_profiles()
                 for name in list(self.desired):
                     app=self.apps.get(name)
@@ -283,6 +283,9 @@ class Master:
                         with acquire_token_lock(token), acquire_token_lock(playlist):
                             token.unlink(missing_ok=True);playlist.unlink(missing_ok=True);receipt.unlink(missing_ok=True)
                         clear_scan_cache(c.get('youtube',{}).get('expected_channel_id'))
+                        if c.get('oauth_grant_review_required') is True:
+                            c.pop('oauth_grant_review_required')
+                            write_yaml(path,c);refresh(app,c)
                     except (OSError,sqlite3.Error,ValueError) as exc:
                         raise ValueError('Uploads paused; local disconnect incomplete. Close programs using the database/credentials and retry.') from exc
                     return 'Disconnected locally. Uploads paused; saved upload/playlist tokens and identity receipt removed. Cached analytics removed. Remote authorization, videos, schedules and job history are unchanged.'

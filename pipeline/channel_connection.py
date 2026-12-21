@@ -8,7 +8,7 @@ import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from pipeline.oauth_errors import describe
+from pipeline.oauth_errors import describe, confirmed_grant_loss
 from pipeline.token_store import read_token, TokenStorageError
 
 
@@ -164,6 +164,51 @@ def prepare_desktop_client(app,yt):
         raise
     return True
 
+def restricted_grant_check(app):
+    from pipeline.release_guard import restricted
+    return app.config.get('source_acquisition')=='local_only' and restricted(app.root)
+
+
+def record_grant_loss(app, yt, binding):
+    """Called with app.control_lock held, only after structured invalid_grant.
+    Withdraw operational consent before touching caches. Do not delete media,
+    unknown upload/session data, credentials or remote schedules.
+    """
+    from pipeline import channel_lifecycle as cl
+    from pipeline.privacy_controls import disconnect_paths, safe_file
+    from pipeline.privacy_consent import withdraw
+    from pipeline.privacy_revocation import save_config
+    from pipeline.automation_ui import refresh
+    from pipeline.token_store import acquire_token_lock
+    from pipeline.compliance_maintenance import checked_db, erase_authorized_analytics
+    from pipeline.youtube_schedule_status import clear_scan_cache
+    if not restricted_grant_check(app) or not binding:
+        return False
+    configs=cl.configurations(app.root)
+    path=configs.get(app.channel)
+    if path is None or path != app.config_path or path.read_bytes()!=app.original:
+        raise ValueError('Profile changed; no automatic cleanup')
+    c=cl.read_config(path)
+    token=safe_file(app.root,yt.get('token_path','credentials/token.json'))
+    with acquire_token_lock(token):
+        if token_binding(app,yt)!=binding or c!=app.config:
+            raise ValueError('Authorization changed; no automatic cleanup')
+        # The saved gate survives a crash and blocks worker/API reconnects.
+        withdraw(c)
+        c.setdefault('publishing',{})['auto_upload']=False
+        c['oauth_grant_review_required']=True
+        save_config(path,c)
+        refresh(app,c)
+        app.verified_channel=None;app._oauth_binding=None
+        app.oauth_title=None;app.oauth_checked_at=None
+        clear_scan_cache(yt.get('expected_channel_id'))
+        _,_,receipt=disconnect_paths(app.root,app,configs)
+        receipt.unlink(missing_ok=True)
+        checked_db(app.root,app.channel,c,configs)
+        erase_authorized_analytics(app.root,app.channel,c,configs)
+    return True
+
+
 def check_remote(app,yt,interactive):
     from pipeline.youtube_auth import YouTubeAuth
     # Stage new/renewed credentials in memory until the expected channel is
@@ -171,14 +216,25 @@ def check_remote(app,yt,interactive):
     class DeferredAuth(YouTubeAuth):
         pending=None
         def save_credentials(self,credentials): self.pending=credentials
-    auth=DeferredAuth(app.root/Path(yt.get('client_secrets','credentials/client_secrets.json')),app.root/Path(yt.get('token_path','credentials/token.json')))
+    periodic = not interactive and restricted_grant_check(app)
+    # A background check refreshes an existing grant, not a new sign-in;
+    # save any rotated token using the normal synchronized persistence path.
+    auth_type = YouTubeAuth if periodic else DeferredAuth
+    auth=auth_type(app.root/Path(yt.get('client_secrets','credentials/client_secrets.json')),app.root/Path(yt.get('token_path','credentials/token.json')))
     before_binding=token_binding(app,yt) if interactive else None
     if interactive:
         try: prepare_desktop_client(app,yt)
         except (ValueError,TokenStorageError):
             from pipeline.oauth_errors import AuthFailure
             raise AuthFailure('client_setup_invalid') from None
-    api=auth.authenticate(interactive=interactive,force_consent=bool(interactive and yt.get('_force_consent')))
+    kwargs={'interactive':interactive,'force_consent':bool(interactive and yt.get('_force_consent'))}
+    if periodic:
+        from pipeline.privacy_consent import allowed
+        original = app.original
+        kwargs.update(force_refresh=True,nonblocking_lock=True,require_existing_on_refresh=True,
+                      before_save=lambda: allowed(app.config) and app.original==original and
+                      app.config_path.read_bytes()==original and app.config.get('youtube',{})==yt)
+    api=auth.authenticate(**kwargs)
     try:
         info=auth.get_channel_info(api)
         if interactive and info.get('channel_id')==yt.get('expected_channel_id') and auth.pending is not None:
@@ -222,7 +278,7 @@ def start_verification(app,interactive=False):
         app.oauth_running=True; app.oauth_interactive=interactive; app.oauth_state='checking'
         app.oauth_message='Checking saved connection…' if not interactive else 'Checking local token or opening Google consent window…'
     def worker():
-        info=None; failure=None
+        info=None; failure=None; grant_lost=False
         try:
             if interactive:
                 from contextlib import ExitStack
@@ -244,6 +300,7 @@ def start_verification(app,interactive=False):
             if info.get('channel_id')!=cid: failure=('mismatch','Connected account does not match this profile. Connect the correct YouTube channel.')
         except Exception as exc:
             failure=describe(exc)
+            grant_lost=confirmed_grant_loss(exc)
         finally:
             with app.control_lock:
                 after=token_binding(app,yt)
@@ -265,7 +322,14 @@ def start_verification(app,interactive=False):
                             from pipeline.privacy_controls import safe_file
                             safe_file(app.root,receipt_path(app)).unlink(missing_ok=True)
                         except (ValueError,OSError): pass
-                    if app.oauth_state=='reconnect_required' and before and after==before:
+                    if app.oauth_state=='reconnect_required' and before and after==before and restricted_grant_check(app):
+                        if grant_lost and not interactive:
+                            try:
+                                if record_grant_loss(app,yt,before):
+                                    app.oauth_message='Saved Google grant rejected. Publishing paused; cached analytics removed. Stop the profile and use local disconnect before reconnecting.'
+                            except Exception:
+                                app.oauth_message='Google grant rejected. Automatic cache cleanup could not be confirmed; stop the profile and use local disconnect.'
+                    elif app.oauth_state=='reconnect_required' and before and after==before:
                         # Do not clear another grant's data if token/profile changed.
                         # Delete only assigned statistics; queue and uncertain upload guards remain.
                         try:

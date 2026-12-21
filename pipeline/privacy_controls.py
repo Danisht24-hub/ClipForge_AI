@@ -16,6 +16,8 @@ NOTICE = ('Local development preview: ClipForge stores source recordings, transc
 
 
 def notice_status(c):
+    if c.get('oauth_grant_review_required') is True:
+        return 'Saved Google grant rejected. Uploads paused. Stop this profile and use Disconnect locally to finish cache and credential removal before acknowledging again.'
     p=c.get('privacy_notice',{})
     if accepted(c):
         return 'Local notice acknowledged · '+p['acknowledged_at'][:40]

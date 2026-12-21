@@ -9,7 +9,7 @@ from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 
-from pipeline.oauth_errors import AuthFailure, refresh_state
+from pipeline.oauth_errors import AuthFailure, GrantUnavailable, confirmed_grant_loss, refresh_state
 from pipeline.token_store import acquire_token_lock, inprocess_token_mutex
 
 
@@ -104,6 +104,7 @@ class YouTubeAuth:
         interactive=True,
         *,
         force_consent=False,
+        force_refresh=False,
         nonblocking_lock=False,
         require_existing_on_refresh=False,
         before_save=None,
@@ -115,6 +116,8 @@ class YouTubeAuth:
         loaded_identity = None
         loaded_access_token = None
 
+        if force_refresh and interactive:
+            raise ValueError("Forced grant recheck must be noninteractive")
         if force_consent and not interactive:
             raise AuthFailure("reconnect_required")
 
@@ -148,6 +151,10 @@ class YouTubeAuth:
                                 "refresh_token": rtok if isinstance(rtok, str) else None,
                                 "token": atok if isinstance(atok, str) else None,
                             }
+                    if force_refresh and raw_obj.get("token_uri") not in (
+                        "https://oauth2.googleapis.com/token", "https://accounts.google.com/o/oauth2/token"
+                    ):
+                        raise AuthFailure("oauth_config_error")
                     loaded_identity = self._token_identity(raw_obj)
                     loaded_access_token = raw_obj.get("token")
                 except (TokenStorageError, OSError):
@@ -168,7 +175,7 @@ class YouTubeAuth:
 
             if (
                 credentials
-                and not credentials.valid
+                and (force_refresh or not credentials.valid)
                 and credentials.refresh_token
             ):
                 try:
@@ -198,10 +205,14 @@ class YouTubeAuth:
                 except RefreshError as error:
                     state = refresh_state(error)
                     print("[AUTH] Token refresh failed: " + state)
+                    if not interactive and confirmed_grant_loss(error):
+                        raise GrantUnavailable() from None
                     if not interactive or state != "reconnect_required":
                         raise AuthFailure(state) from None
                     credentials = None
 
+        if force_refresh and (not credentials or not credentials.refresh_token):
+            raise AuthFailure("reconnect_required")
         if not credentials or not credentials.valid:
             if not interactive:
                 raise AuthFailure("reconnect_required" if self.token_path.is_file() else "not_connected")
