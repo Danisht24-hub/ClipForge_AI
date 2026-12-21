@@ -2,6 +2,10 @@
 
 ### AI-Powered Video Clipping and Automated Publishing Framework
 
+**Project website:** [ClipForge AI](https://danisht24-hub.github.io/ClipForge_AI/) · **[Download and release status](https://danisht24-hub.github.io/ClipForge_AI/download.html)** · [GitHub releases](https://github.com/Danisht24-hub/ClipForge_AI/releases)
+
+The Windows RC5 installer remains a private, unsigned evaluation build. No public installer is available yet. The original project code is all rights reserved; third-party components retain their own licenses.
+
 ![Version](https://img.shields.io/badge/version-2.0.6-blue)
 ![Python](https://img.shields.io/badge/Python-3.11-blue?logo=python)
 ![FFmpeg](https://img.shields.io/badge/FFmpeg-Video%20Processing-green?logo=ffmpeg)
@@ -662,3 +666,17 @@ scheduled-task shutdown, and fully unattended authorized
 source-to-upload operation.
 
 Automatic processing and uploading remain disabled by default.
+
+## RC5 private candidate status (21 December 2026)
+
+This source revision includes the V2.0.6 reliability, local workspace and
+installer workflow updates. The owner reported native Windows installer
+extraction and prior real CPU transcription/render acceptance; 66 Linux
+regression suites completed with zero failures and five skipped checks.
+The desktop distribution remains a **private** local-file candidate.
+Production OAuth, API-data retention and deletion, application and third-party
+licensing, signing, fresh-device validation and public hosting remain gates.
+See `RELEASE_GATES.txt` and `RELEASE_EVIDENCE.txt`. The static
+`website_preview/` has deliberately no public EXE download. Do not add active
+workspaces, credentials, configs, user videos, installer binaries or generated
+release folders to Git. Do not alter the application guards to force readiness.

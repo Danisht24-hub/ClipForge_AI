@@ -108,3 +108,21 @@ regression_v14.log
 # Local operational reports and channel branding
 /automation_storage_audit*.json
 /assets/cliprush_watermark.png
+
+# Private release/export and desktop control
+/release/
+/ClipForge_Control.pyw
+/ClipForge Control.lnk
+/ClipForge_Control_and_Git.py
+/ClipForge_Final_Consolidation*.py
+/ClipForge_Prepare_Repo_Push.py
+/website_preview/downloads/
+Website_Private_Preview_*/
+workspace.account.json
+workspace.erasing
+config.migrated.yaml
+config*.migrated.yaml
+.clipforge-runtime-ready
+*.exe
+*.zip
+*.sqlite*

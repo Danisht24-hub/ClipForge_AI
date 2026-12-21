@@ -136,6 +136,52 @@ def replenish(worker, source, now=None):
     return 'Historical backfill released '+', '.join(ids) if ids else 'No unused eligible source video in latest 50; add authorized sources or local media'
 
 
+def source_issue(error):
+    """Classify only; never surface raw URLs or credentials."""
+    from pipeline.source_errors import authentication_required
+    if authentication_required(error): return 'Source authentication required; check authorized access'
+    err=str(error).lower()
+    for keys, message in (
+        (('429','too many requests','rate limit'), 'Source rate limited; wait for retry'),
+        (('timed out','timeout','connection','dns','resolve host','network','name resolution'), 'Source network failure; worker will retry'),
+        (('403','forbidden','private video','age-restricted'), 'Source access restricted; check permissions'),
+        (('tab unavailable','does not have a','no valid video','no playlist'), 'Requested source video types unavailable; check source settings'),
+        (('identity mismatch',), 'Source channel identity mismatch; verify configured channel'),
+        (('certificate','ssl'), 'Source TLS verification failed; check system clock and certificates'),
+        (('not available','not found','unavailable'), 'Source unavailable; verify the configured channel'),
+    ):
+        if any(key in err for key in keys): return message
+    return 'Source check failed; inspect local source log and verify authorized access'
+
+
+def source_retry_warnings(config):
+    """Return current source failures, or None if persistent state is unavailable."""
+    import yaml
+    from pipeline.source_config import SourceConfigManager
+    from pipeline.local_source_policy import local_only
+    if local_only(config): return []
+    section=config.get('source_monitor',{})
+    if not section.get('enabled'): return []
+    try:
+        sources=SourceConfigManager(section.get('sources_file','sources.yaml')).load()
+        enabled=[s for s in sources if s.enabled and s.reuse_authorized]
+        if not enabled: return ['No enabled, reuse-authorized sources; check source settings']
+        with read_db(section.get('database_path','database/source_registry.db')) as con:
+            states={r['source_id']:r for r in con.execute('SELECT source_id,consecutive_failures,last_error,next_retry_at FROM source_retry_states')}
+        result=[]
+        for n, source in enumerate(enabled,1):
+            row=states.get(source.id)
+            if row and row['consecutive_failures']:
+                msg=f"Enabled source {n}: {source_issue(row['last_error'])} ({row['consecutive_failures']} consecutive failures)"
+                stamp=row['next_retry_at'] or ''
+                if re.fullmatch(r'[0-9T:+.Z-]{10,40}',stamp):
+                    msg+='; retry eligible '+stamp
+                result.append(msg)
+        return result
+    except (OSError,ValueError,TypeError,sqlite3.Error,yaml.YAMLError):
+        return None
+
+
 def flow_warnings(app, status, counts, processing, active, schedule, services):
     """Fast read-only diagnostics; separate observed failures from inferred idle state."""
     warnings=[]
@@ -157,7 +203,7 @@ def flow_warnings(app, status, counts, processing, active, schedule, services):
                 holds=[r[0] for r in con.execute("SELECT queue_id FROM upload_recovery WHERE visibility_hold=1 AND destination_channel_id=? ORDER BY queue_id LIMIT 10",(app.config.get('youtube',{}).get('expected_channel_id'),))]
                 if holds: add('YouTube safety hold','Unexpected upload visibility for queue '+', '.join(map(str,holds))+'; check exact video in Studio; new uploads paused until confirmed','error')
     except (OSError,sqlite3.Error,KeyError,TypeError): pass
-    if counts.get('pending_review'): add('Quality / provenance',f"{counts['pending_review']} clips awaiting eligibility; see latest hold below")
+    if counts.get('pending_review'): add('Quality / provenance',f"{counts['pending_review']} clips awaiting eligibility; inspect held clips in Dashboard & review")
     try:
         with read_db(app.processing.database_path) as con:
             failures=con.execute("SELECT id,error_message,updated_at FROM processing_jobs WHERE status='failed' ORDER BY updated_at DESC LIMIT 2").fetchall()
@@ -193,9 +239,12 @@ def flow_warnings(app, status, counts, processing, active, schedule, services):
     root=Path(app.proc.get('log_directory','logs/processing')).parent/'orchestrator'
     if not source_log.is_file(): source_log=root/'source_monitor.log'
     if not pub_log.is_file(): pub_log=root/'publishing_worker.log'
+    current_source_warnings=source_retry_warnings(app.config)
+    for message in current_source_warnings or []: add("Source discovery",message)
     for line in reversed(tail(source_log).splitlines()):
+        if "Source=" in line and "Discovered=" in line: break
         if 'Source ' in line and ' failed:' in line:
-            if schedule and schedule['open']: add('Source discovery','Last source check failed; check connectivity and authorized access')
+            if current_source_warnings is None and schedule and schedule['open']: add('Source discovery',source_issue(line))
             break
         if 'Flow backfill:' in line:
             msg=line.split('Flow backfill:',1)[1].strip()
@@ -224,7 +273,16 @@ def flow_warnings(app, status, counts, processing, active, schedule, services):
         if 'Upload completed:' in line or 'Network connectivity verified' in line: break
         if 'Flow publishing:' in line:
             result=line.split('Flow publishing:',1)[1].strip().split()[0]
-            meanings={'network_error':'Network unavailable; retrying with backoff','auth_error':'YouTube authorization failed; check saved connection','api_error':'YouTube API request failed; check connection / quota','config_error':'Destination configuration invalid','visibility_mismatch':'YouTube visibility or schedule differs; inspect Studio before retry','cooldown':'Upload cooldown or daily limit; worker will retry','schedule_review_required':'Remote schedule mismatch; existing reservation retained; independent uploads continue','schedule_full':'Future scheduling window full','editing_review_pause':'Upload gate paused','worker_busy':'Another publishing worker holds the lock'}
+            meanings={'network_error':'Network unavailable; retrying with backoff','auth_error':'YouTube authorization failed; check saved connection','api_error':'YouTube API request failed; check connection / quota','config_error':'Destination configuration invalid','visibility_mismatch':'YouTube visibility or schedule differs; inspect Studio before retry','cooldown':'Upload cooldown or daily limit; worker will retry','schedule_review_required':'Remote schedule mismatch; existing reservation retained; independent uploads continue','schedule_full':'Future scheduling window full','worker_busy':'Another publishing worker holds the lock'}
+            if result=='editing_review_pause':
+                parts=line.split('Flow publishing:',1)[1].strip().split()
+                reason=parts[1] if len(parts)>1 else ''
+                gate_messages={'privacy':'Privacy consent or local policy refused upload','disabled':'Publishing disabled in saved configuration','source_policy':'Source policy changed; restart profile','youtube':'Destination settings changed; restart profile','publishing':'Queue settings changed; restart profile','processing':'Processing paths changed; restart profile','source_monitor':'Source paths changed; restart profile','schedule':'Scheduling settings changed; restart profile','visibility':'Visibility settings changed; restart profile','invalid_config':'Saved configuration invalid or temporarily unreadable'}
+                if app.config.get('editing_v12',{}).get('pause_uploads',True):
+                    pass  # Already shown as current gate status above.
+                elif reason!='paused':
+                    add('Upload / schedule',gate_messages.get(reason,'Earlier upload refusal; gate now open in saved settings; check next worker cycle'))
+                break
             if result=='cooldown':
                 recent=tail(pub_log).splitlines()
                 relevant=next((l for l in reversed(recent) if 'Daily upload limit reached' in l or 'Upload cooldown active.' in l), '')

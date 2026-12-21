@@ -1,0 +1,56 @@
+CLIPFORGE AI 2.0.6 RC5 — PRIVATE RELEASE EVIDENCE
+19 December 2026
+
+Owner-reported result from native Windows (RC3, improved acceptance test):
+  version: 2.0.6-desktop-acceptance
+  platform: win32
+  shared_processing: available
+  model_cache: present
+  creator_worker_exit_success: true
+  transcript_segments: 9
+  clips_rendered: 1
+  vertical_audio_video: passed
+  decode: passed
+  real_creator_pipeline: passed
+  live_oauth_or_upload_tested: false
+  public_release_ready: false
+  result: passed
+
+Scope: one local speech sample, CPU model, no uploads. This is not
+a fresh-PC or GPU test. The owner later reported a successful RC5 native
+installer build, extraction self-test and local download launch. The existing
+managed workspace is independent of this package; never remigrate or restart
+retired original configurations. Existing workspaces carry their own source;
+installing this package does not silently upgrade those workspaces.
+
+RC5 changes: built-in worker/lock diagnostics, enhanced disposable login
+smoke (wrong password and restart), dependency licensing inventory and
+updated release handoff. No changes to the production scheduling engine,
+Google integration, clip-selection policy or workspace migration in RC5.
+
+Public distribution remains blocked: fresh-machine testing deferred,
+production Google OAuth and API retention/deletion validation outstanding,
+owner-approved application license and third-party review outstanding,
+unsigned executable and no public support/production deployment validation.
+
+RC5 developer verification (Linux, Python 3.11.18):
+- Source syntax and template validation; 66 regression suites enumerated.
+- 148-file private archive: 147 hashed manifest entries; no private
+  runtime paths found, exact installer payload comparison passed.
+- Two disposable HTTP accounts: login/logout, wrong password refusal,
+  restart invalidation, channel persistence, cross-account isolation,
+  local-only defaults, FFmpeg/OpenCV synthetic decode all passed.
+- Disposable workspace erase preflight, incorrect-password refusal,
+  successful erasure, unrelated account preserved.
+- Offline privacy revocation and release-readiness tests passed.
+- Short sample rejected by the bundled improved acceptance script.
+- Local dependency metadata inventory generated (79 packages on Linux).
+  This is an inventory only, not a completed license review.
+- Final RC5 regression: 66 suites, zero failures, five platform/browser-
+  specific checks skipped; 61 suites passed without skips.
+
+Native installer compilation is a Windows-only developer step. Run
+Build_ClipForge_Distribution.cmd in a new extracted RC5 folder to create
+ClipForge_Setup.exe (unsigned); it performs an isolated archive extraction
+self-test, not a clean-PC install. Do not copy the installed workspace or
+virtual environment into a distributable package.

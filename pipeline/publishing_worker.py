@@ -46,7 +46,8 @@ class PublishingWorker:
         from pipeline.privacy_consent import require
         require(config)
         from pipeline.channel_lifecycle import resolve_config_paths
-        config = resolve_config_paths(Path.cwd(), config)
+        self._config_root = Path.cwd().resolve()
+        config = resolve_config_paths(self._config_root, config)
         self.config = config
 
         self.publishing_config = config.get(
@@ -399,6 +400,15 @@ class PublishingWorker:
             stamp = None
         return (str(path), self.youtube_config.get('expected_channel_id'), stamp)
 
+    def _read_live_config(self, path):
+        """Use the same base and portable path mapping as worker startup."""
+        import yaml
+        from pipeline.channel_lifecycle import resolve_config_paths
+        raw = yaml.safe_load(path.read_text(encoding='utf-8-sig'))
+        if not isinstance(raw, dict):
+            raise ValueError('Invalid live configuration')
+        return resolve_config_paths(getattr(self, '_config_root', Path.cwd()), raw)
+
     def connect_youtube(self):
         # This gate also runs for remote cleanup, which can precede upload-gate checks.
         from pipeline.privacy_consent import allowed
@@ -408,10 +418,10 @@ class PublishingWorker:
         if path is not None:
             import yaml
             try:
-                live=yaml.safe_load(path.read_text(encoding='utf-8-sig'))
+                live=self._read_live_config(path)
                 if not allowed(live): return 'auth_error'
                 if any(live.get('youtube',{}).get(k)!=cfg.get('youtube',{}).get(k) for k in ('expected_channel_id','token_path','client_secrets')): return 'auth_error'
-            except (OSError,ValueError,TypeError,AttributeError,yaml.YAMLError): return 'auth_error'
+            except (OSError,ValueError,TypeError,AttributeError,RuntimeError,yaml.YAMLError): return 'auth_error'
         # This gate runs before reserving new uploads and also for remote cleanup.
         # Local review and local retention remain independent of authentication.
         if not hasattr(self, '_connection_backoff'):
@@ -446,27 +456,48 @@ class PublishingWorker:
         from pipeline.privacy_consent import allowed
         from pipeline.local_source_policy import local_only
         cfg=getattr(self,'config',{})
-        if path is None: return allowed(cfg)
+        self.gate_reason = None
+
+        def refuse(reason):
+            self.gate_reason = reason
+            return False
+
+        if not allowed(cfg):
+            return refuse('privacy')
+        if path is None:
+            return True
         import yaml
         try:
-            current=yaml.safe_load(path.read_text(encoding='utf-8-sig'))
-            from pipeline.privacy_consent import allowed
-            if not allowed(current) or local_only(current)!=local_only(cfg): return False
-            if any(current.get('youtube',{}).get(k)!=cfg.get('youtube',{}).get(k) for k in ('token_path','client_secrets')): return False
-            if current.get('youtube',{}).get('expected_channel_id')!=self.youtube_config.get('expected_channel_id'):
-                return False
-            if current.get('publishing',{}).get('auto_upload') is not True or current.get('publishing',{}).get('enabled') is not True: return False
+            current = self._read_live_config(path)
+            if not allowed(current):
+                return refuse('privacy')
+            if local_only(current) != local_only(cfg):
+                return refuse('source_policy')
+            for group, keys in (
+                ('youtube', ('token_path', 'client_secrets', 'expected_channel_id')),
+                ('publishing', ('database_path', 'worker_lock', 'storage_directory', 'channel_id')),
+                ('source_monitor', ('database_path', 'sources_file')),
+                ('processing', ('database_path', 'workspace_directory')),
+            ):
+                if any(current.get(group, {}).get(k) != cfg.get(group, {}).get(k) for k in keys):
+                    return refuse(group)
+            pub = current.get('publishing', {})
+            if pub.get('auto_upload') is not True or pub.get('enabled') is not True:
+                return refuse('disabled')
             from pipeline.automation_policy import publishing_privacy
             from pipeline.lifecycle import schedule_enabled
-            if schedule_enabled(current)!=self.schedule: return False
-            if ('private' if self.schedule else publishing_privacy(current))!=self.upload_privacy: return False
-            if self.config.get('editing_v12',{}).get('enabled') is True or current.get('editing_v12',{}).get('enabled') is True:
-                self.config.setdefault('editing_v12',{})
-                self.config['editing_v12']['pause_uploads']=current.get('editing_v12',{}).get('pause_uploads',True) is not False
-                return not self.config['editing_v12']['pause_uploads']
+            if schedule_enabled(current) != self.schedule:
+                return refuse('schedule')
+            if ('private' if self.schedule else publishing_privacy(current)) != self.upload_privacy:
+                return refuse('visibility')
+            if cfg.get('editing_v12', {}).get('enabled') is True or current.get('editing_v12', {}).get('enabled') is True:
+                paused = current.get('editing_v12', {}).get('pause_uploads', True) is not False
+                self.config.setdefault('editing_v12', {})['pause_uploads'] = paused
+                if paused:
+                    return refuse('paused')
             return True
-        except (OSError,ValueError,TypeError,AttributeError,yaml.YAMLError):
-            return False
+        except (OSError, ValueError, TypeError, AttributeError, RuntimeError, yaml.YAMLError):
+            return refuse('invalid_config')
 
     def review_pending_locally(self):
         """Local-only quality review. Upload permission is deliberately separate."""
@@ -475,7 +506,11 @@ class PublishingWorker:
         if path is not None:
             import yaml
             try:
-                live=yaml.safe_load(path.read_text(encoding='utf-8-sig'))
+                live=self._read_live_config(path)
+                from pipeline.privacy_consent import allowed
+                from pipeline.local_source_policy import local_only
+                if not allowed(live) or not allowed(cfg) or local_only(live) != local_only(cfg):
+                    return 0
                 # Do not review into a stale queue or using changed source identity.
                 for section,keys in (
                     ('publishing',('database_path','channel_id','worker_lock','enabled')),
@@ -486,7 +521,7 @@ class PublishingWorker:
                     if any(live.get(section,{}).get(k)!=cfg.get(section,{}).get(k) for k in keys):
                         return 0
                 cfg=live
-            except (OSError,ValueError,TypeError,AttributeError,yaml.YAMLError):
+            except (OSError,ValueError,TypeError,AttributeError,RuntimeError,yaml.YAMLError):
                 return 0
         if cfg.get('publishing',{}).get('enabled') is not True:
             return 0
@@ -521,7 +556,7 @@ class PublishingWorker:
                 except Exception:
                     self.logger.exception('Local review failed safely; unresolved clips retained')
             if execute and not self.refresh_upload_gate():
-                self.logger.info('Flow publishing: editing_review_pause')
+                self.logger.info('Flow publishing: editing_review_pause %s', getattr(self,'gate_reason',None) or 'unknown')
                 return "editing_review_pause"
             if execute and self.publishing_config.get("auto_upload") is True and not (self.config.get("editing_v12",{}).get("enabled") and self.config["editing_v12"].get("pause_uploads",True)):
                 self.recovery.recover_interrupted(confirmed_worker_stopped=True)
@@ -977,11 +1012,11 @@ class PublishingWorker:
         if path is not None:
             import yaml
             try:
-                current=yaml.safe_load(path.read_text(encoding='utf-8-sig'))
+                current=self._read_live_config(path)
                 if not settings(current)['cleanup']: return
                 for section, keys in (('processing',('database_path','workspace_directory')),('publishing',('database_path','storage_directory','channel_id')),('youtube',('expected_channel_id',))):
                     if any(current.get(section,{}).get(k)!=self.config.get(section,{}).get(k) for k in keys): return
-            except (OSError,ValueError,TypeError,AttributeError,yaml.YAMLError): return
+            except (OSError,ValueError,TypeError,AttributeError,RuntimeError,yaml.YAMLError): return
         self.last_cleanup=time.monotonic()
         try:
             cleaner=Cleanup(self.config,self.queue,self.recovery)

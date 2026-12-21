@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 
 from pipeline.intelligent_editing import (eligible, evidence_path, digest, sample_quality,
-    audio_quality, source_classification, EVIDENCE_VERSION)
+    audio_quality, source_classification, EVIDENCE_VERSION, uncategorized_full_frame_allowed, uncategorized_policy_enabled)
 from pipeline.automation_policy import limits, verify_media
 from pipeline.publishing_authorization import PublishingAuthorization
 from pipeline.processing_queue import ProcessingQueue
@@ -137,6 +137,9 @@ def revalidate(config,clip,human=False):
         digest(path)!=clip['video_hash'] or e.get('channel')!=clip['channel_id'] or
         e.get('source_url')!=clip['source_url']): raise ValueError('Editing evidence or media hash mismatch; regenerate.')
     decision=e['decision']; reasons=set(decision['review_reasons'])
+    if (decision.get('uncategorized_full_frame') and not human and
+            (not uncategorized_policy_enabled(config) or decision.get('uncategorized_niche')!=config.get('editing_v12',{}).get('niche','mixed'))):
+        raise ValueError('Uncategorized full-frame policy or niche changed; preview required.')
     if reasons-RECOVERABLE: raise ValueError('Unresolved editing issue: '+', '.join(sorted(reasons-RECOVERABLE)))
     if config.get('editing_v12',{}).get('require_manual_review') and not human:
         raise ValueError('Manual review configured.')
@@ -209,19 +212,26 @@ def revalidate(config,clip,human=False):
             if not source_visual.get('pass'): raise ValueError('Original source frames still fail visual verification.')
         elif not human: raise ValueError('Original media unavailable; explicit preview required.')
     cls=decision.get('classification',{})
+    unknown_ok=False
     if 'content type uncertain' in reasons:
         # Recover the actual verified report's transcript instead of classifying
         # every old clip from its source title alone. No relaxation of niche gates.
         text=review_transcript(config,clip,job,report,rendered)
-        cls=source_classification(config,{'title':job['title'],'category':source.category,'verified_category':source.category},text)
-        if cls.get('confidence')=='low' and not human: raise ValueError('Content remains uncertain; preview required.')
+        context={'title':job['title'],'url':clip['source_url'],'category':source.category,'verified_category':source.category}
+        cls=source_classification(config,context,text)
+        # A previously recorded explicit conflict is never cleared by a weaker
+        # reconstruction of the transcript. Real technical checks ran above.
+        unknown_ok=(decision.get('classification',{}).get('reason') not in ('conflicting title cues','mixed gameplay/IRL cues')
+                    and uncategorized_full_frame_allowed(config,context,text,cls,layout))
+        if cls.get('confidence')=='low' and not human and not unknown_ok: raise ValueError('Content remains uncertain; preview required.')
         if cls.get('category')=='podcast' and float(clip.get('duration') or 0)<30: raise ValueError('Insufficient podcast duration.')
     expected=config.get('editing_v12',{}).get('niche','mixed'); kind=cls.get('category')
     if kind not in (None,'general') and expected!='mixed' and not (expected=='podcast' and kind=='podcast' or expected=='gaming' and kind in ('gaming','sports','irl','reaction')):
         raise ValueError('Content does not match channel niche.')
     e.update(passed=True,output_visual=visual,revalidated_v13=True,human_reviewed=bool(human))
     e['prior_review_reasons']=sorted(reasons)
-    decision.update(classification=cls,source_visual=source_visual,review_reasons=[])
+    decision.update(classification=cls,source_visual=source_visual,review_reasons=[],uncategorized_full_frame=unknown_ok or bool(decision.get('uncategorized_full_frame')))
+    if unknown_ok: decision['uncategorized_niche']=expected
     tmp=side.with_name(side.name+'.'+uuid.uuid4().hex+'.tmp')
     try:
         tmp.write_text(json.dumps(e,indent=2),encoding='utf-8'); tmp.replace(side)

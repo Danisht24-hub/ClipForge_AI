@@ -107,7 +107,41 @@ def inside(root, value):
     root = no_links(root)
     if not isinstance(value, (str, Path)) or not str(value):
         raise ValueError('Invalid workspace path')
-    from pipeline.channel_lifecycle import local_path
+    import ntpath
+    import posixpath
+    from pathlib import PurePosixPath
+    from pipeline.channel_lifecycle import local_path, _split_portable_profile_anchor
+
+    text = str(value).strip()
+    if not text or '\x00' in text:
+        raise ValueError('Invalid workspace path')
+    drive, _ = ntpath.splitdrive(text)
+    is_win_abs = bool(drive) or text.startswith(('\\\\', '//'))
+    is_posix_abs = posixpath.isabs(text)
+    if not is_win_abs and not is_posix_abs:
+        no_links(root / PurePosixPath(text.replace('\\', '/')))
+    else:
+        foreign_syntax = (os.name != 'nt' and is_win_abs) or (os.name == 'nt' and not drive and is_posix_abs)
+        anchor = _split_portable_profile_anchor(text)
+        if not foreign_syntax:
+            raw_path = Path(text)
+            if '..' in raw_path.parts:
+                raise ValueError('Parent traversal is not supported')
+            raw_abs = Path(os.path.abspath(raw_path))
+            try:
+                native_res = raw_path.resolve()
+            except OSError:
+                native_res = raw_abs
+            root_norm = Path(os.path.normcase(str(root)))
+            if (
+                Path(os.path.normcase(str(raw_abs))).is_relative_to(root_norm)
+                or Path(os.path.normcase(str(native_res))).is_relative_to(root_norm)
+                or anchor is None
+            ):
+                no_links(raw_abs)
+        if anchor is not None:
+            no_links(root / PurePosixPath(anchor))
+
     resolved = local_path(root, value)
     p = no_links(resolved)
     if not p.is_relative_to(root) or p == root:
@@ -266,14 +300,24 @@ class WorkspaceAuth:
                 f'Max-Age={SESSION_SECONDS if raw else 0}')
 
     def read_form(self, handler, port):
-        if handler.headers.get('Origin') != f'http://127.0.0.1:{port}':
+        if handler.headers.get_all('Origin', []) != [f'http://127.0.0.1:{port}']:
             raise ValueError('Origin rejected')
-        if handler.headers.get('Content-Type', '').split(';')[0] != 'application/x-www-form-urlencoded':
+        if ('Transfer-Encoding' in handler.headers or len(handler.headers.get_all('Content-Type', [])) != 1
+                or handler.headers['Content-Type'].split(';')[0] != 'application/x-www-form-urlencoded'):
             raise ValueError('Invalid form type')
-        size = int(handler.headers.get('Content-Length', '0'))
+        lengths = handler.headers.get_all('Content-Length', [])
+        if len(lengths) != 1 or not re.fullmatch(r'[0-9]{1,4}', lengths[0]):
+            raise ValueError('Invalid form length')
+        size = int(lengths[0])
         if not 0 < size <= 4096:
             raise ValueError('Invalid form length')
-        data = parse_qs(handler.rfile.read(size).decode('utf-8'), max_num_fields=3, strict_parsing=True)
+        raw = handler.rfile.read(size)
+        if len(raw) != size:
+            raise ValueError('Incomplete form')
+        data = parse_qs(raw.decode('utf-8'), max_num_fields=3, strict_parsing=True,
+                        keep_blank_values=True, errors='strict')
+        if set(data) != ({'csrf', 'password'} if handler.path == '/login' else {'csrf'}):
+            raise ValueError('Invalid form fields')
         if any(len(v) != 1 for v in data.values()) or not hmac.compare_digest(data.get('csrf', [''])[0].encode('utf-8'), self.nonce.encode('ascii')):
             raise ValueError('Invalid form confirmation')
         return {k: v[0] for k, v in data.items()}

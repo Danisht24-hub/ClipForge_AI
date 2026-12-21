@@ -59,6 +59,8 @@ class ReleaseTests(unittest.TestCase):
     def test_link_lock_refused(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td);p=root/'actual';p.write_bytes(b'keep');q=root/'linked';q.symlink_to(p)
-            self.assertFalse(ApplicationLock(q).acquire());self.assertEqual(p.read_bytes(),b'keep')
+            with self.assertRaises(OSError):
+                ApplicationLock(q).acquire()
+            self.assertEqual(p.read_bytes(),b'keep')
 
 if __name__=='__main__':unittest.main(verbosity=2)

@@ -26,6 +26,10 @@ def main():
         raise ValueError('Use a complete, trusted ClipForge V2.0.6 source tree')
     if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
         print('FFmpeg and ffprobe must be installed and on PATH. No system tools were installed.');return 1
+    constraints=[]
+    if os.name=='nt' and (root/'requirements-windows-tested.txt').is_file():
+        constraints=['-c',str(root/'requirements-windows-tested.txt')]
+        print('Using the dependency versions from the verified Windows installation.',flush=True)
     target=root/'.venv'; interpreter=target/('Scripts/python.exe' if os.name=='nt' else 'bin/python')
     if not target.exists():
         if not args.install:
@@ -34,15 +38,15 @@ def main():
             raise ValueError('Use Python 3.11 for the new environment, matching the tested Windows baseline')
         print('Creating a new isolated .venv and installing requirements.txt and requirements-creator.txt from pip. Network access is required.',flush=True)
         venv.EnvBuilder(with_pip=True).create(target)
-        subprocess.run([str(interpreter),'-m','pip','install','-r',str(root/'requirements.txt'),'-r',str(root/'requirements-creator.txt')],cwd=root,check=True)
+        subprocess.run([str(interpreter),'-m','pip','install',*constraints,'-r',str(root/'requirements.txt'),'-r',str(root/'requirements-creator.txt')],cwd=root,check=True)
     elif not interpreter.is_file():
         raise ValueError('Existing .venv is incomplete. Repair it explicitly; this tool will not replace it')
     elif args.repair:
-        subprocess.run([str(interpreter),'-m','pip','install','-r',str(root/'requirements.txt'),'-r',str(root/'requirements-creator.txt')],cwd=root,check=True)
+        subprocess.run([str(interpreter),'-m','pip','install',*constraints,'-r',str(root/'requirements.txt'),'-r',str(root/'requirements-creator.txt')],cwd=root,check=True)
     elif args.install:
         print('Existing environment preserved; no packages upgraded or replaced. Use --repair if an earlier installation was incomplete.')
     if args.install_tzdata:
-        subprocess.run([str(interpreter),'-m','pip','install','tzdata'],cwd=root,check=True)
+        subprocess.run([str(interpreter),'-m','pip','install',*constraints,'tzdata'],cwd=root,check=True)
     for executable in ('ffmpeg','ffprobe'):
         subprocess.run([executable,'-version'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,timeout=20)
     subprocess.run([str(interpreter),'-m','pip','check'],cwd=root,check=True)

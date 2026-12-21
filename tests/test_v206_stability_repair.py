@@ -608,7 +608,11 @@ class V206RepairTests(unittest.TestCase):
             pw.settings['enabled'] = True
             pw.settings['auto_process'] = True
             posix_os = SimpleNamespace(name='posix')
-            with patch.object(pw_mod, 'os', posix_os), \
+            # Use both real locks under the fixture root. Another suite or a live
+            # desktop render must not cause this worker to exit before recovery.
+            with patch.object(pw_mod, '__file__', str(root / 'pipeline' / 'processing_worker.py')), \
+                 patch('pipeline.application_lock.resource_path', return_value=root / 'render.lock'), \
+                 patch.object(pw_mod, 'os', posix_os), \
                  patch.object(pw.queue, 'claim_next_job', return_value=None):
                 pw.run_once()
             self.assertEqual(pq.get_job(j_stale)['status'], 'retry_wait')
@@ -630,8 +634,8 @@ class V206RepairTests(unittest.TestCase):
             )
             fake_proc = SimpleNamespace(_clipforge_job=(fake_kernel, 12345))
             with patch('pipeline.process_containment.os.name', 'nt'), \
-                 patch('ctypes.WinError', side_effect=lambda err=0: OSError('terminated_err')), \
-                 patch('ctypes.get_last_error', return_value=5):
+                 patch('ctypes.WinError', create=True, side_effect=lambda err=0: OSError('terminated_err')), \
+                 patch('ctypes.get_last_error', create=True, return_value=5):
                 with self.assertRaises(OSError):
                     close_process_job(fake_proc)
             self.assertEqual(calls, [('term', 12345), ('close', 12345)])
