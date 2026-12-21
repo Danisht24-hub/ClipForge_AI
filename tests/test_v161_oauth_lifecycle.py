@@ -107,7 +107,9 @@ def sdk_checks():
     except ImportError:
         # Execute the production classes with mocked SDK symbols. No network.
         RefreshError=type('RefreshError',(Exception,),{})
+        from pipeline.token_store import acquire_token_lock, inprocess_token_mutex
         auth_module=types.ModuleType('fixture_auth')
+        auth_module.__dict__.update(acquire_token_lock=acquire_token_lock, inprocess_token_mutex=inprocess_token_mutex)
         auth_module.__dict__.update(Path=Path,AuthFailure=AuthFailure,refresh_state=refresh_state,
                                     RefreshError=RefreshError,Request=Mock(),Credentials=Mock(),InstalledAppFlow=Mock(),build=Mock())
         node=next(n for n in ast.parse((ROOT/'pipeline/youtube_auth.py').read_text()).body if isinstance(n,ast.ClassDef) and n.name=='YouTubeAuth')

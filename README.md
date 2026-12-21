@@ -662,3 +662,17 @@ scheduled-task shutdown, and fully unattended authorized
 source-to-upload operation.
 
 Automatic processing and uploading remain disabled by default.
+
+## RC5 private candidate status (21 December 2026)
+
+This source revision includes the V2.0.6 reliability, local workspace and
+installer workflow updates. The owner reported native Windows installer
+extraction and prior real CPU transcription/render acceptance; 66 Linux
+regression suites completed with zero failures and five skipped checks.
+The desktop distribution remains a **private** local-file candidate.
+Production OAuth, API-data retention and deletion, application and third-party
+licensing, signing, fresh-device validation and public hosting remain gates.
+See `RELEASE_GATES.txt` and `RELEASE_EVIDENCE.txt`. The static
+`website_preview/` has deliberately no public EXE download. Do not add active
+workspaces, credentials, configs, user videos, installer binaries or generated
+release folders to Git. Do not alter the application guards to force readiness.

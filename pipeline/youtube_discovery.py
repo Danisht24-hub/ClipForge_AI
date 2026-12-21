@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from typing import Optional
 from urllib.parse import urlparse
 import re
+import logging
 
 import yt_dlp
 
@@ -427,41 +428,45 @@ class YouTubeDiscoveryEngine:
             return []
 
         discovered = {}
-
+        missing = []
+        rejected = 0
+        identities = {source.channel_id} if source.channel_id else set()
         for tab in tabs:
-
-            channel_url = self.build_channel_url(
-                source,
-                tab
-            )
-
-            print(
-                f"Checking YouTube source: "
-                f"{source.name} [{tab}]"
-            )
-
-            information = self._extract_tab(
-                channel_url
-            )
-
+            channel_url = self.build_channel_url(source, tab)
+            print(f"Checking YouTube source: {source.name} [{tab}]")
+            try:
+                information = self._extract_tab(channel_url)
+            except (RuntimeError, yt_dlp.utils.DownloadError) as exc:
+                # Some channels have no streams/shorts tab. Only this explicit
+                # condition is recoverable. Network, login and quota errors
+                # must retain the normal failure and backoff behavior.
+                text = str(exc).lower()
+                if not re.search(r"channel (?:does not|doesn't) have (?:a |an )?(?:videos|shorts|streams|live) tab", text):
+                    raise
+                missing.append(tab)
+                logging.getLogger(__name__).info("Source tab absent: %s", tab)
+                continue
+            identity = information.get('channel_id')
+            if identity:
+                identities.add(identity)
+            if len(identities) > 1:
+                raise ValueError('Source channel identity mismatch.')
             for entry in information["entries"]:
-
-                video = self._normalize_video(
-                    source,
-                    entry,
-                    information,
-                    tab
-                )
-
-                existing = discovered.get(
-                    video.video_id
-                )
-
-                # Prefer explicitly identified Shorts
-                # or stream entries over generic entries.
-
-                if existing is None or tab != "videos":
-
+                if isinstance(entry, dict) and entry.get('channel_id'):
+                    identities.add(entry['channel_id'])
+                    if len(identities) > 1:
+                        raise ValueError('Source channel identity mismatch.')
+                if (not isinstance(entry, dict) or not isinstance(entry.get('id'), str)
+                        or not self.VIDEO_ID_PATTERN.fullmatch(entry['id'])):
+                    rejected += 1
+                    continue
+                video = self._normalize_video(source, entry, information, tab)
+                if video.video_id not in discovered or tab != "videos":
                     discovered[video.video_id] = video
-
+        if not discovered and missing:
+            raise RuntimeError('Requested source tab unavailable. Check configured video types.')
+        if rejected:
+            if not discovered:
+                raise RuntimeError('YouTube returned no valid video entries.')
+            logging.getLogger(__name__).warning('Skipped %d incomplete source entries', rejected)
         return list(discovered.values())

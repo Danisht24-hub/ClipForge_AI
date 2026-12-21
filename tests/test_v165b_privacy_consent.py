@@ -34,7 +34,8 @@ def policy_checks():
 
 def master_checks():
     old=Path.cwd()
-    with tempfile.TemporaryDirectory() as td:
+    # Exercise the real lock without competing with other suites or a live editor.
+    with tempfile.TemporaryDirectory() as td, patch('pipeline.application_lock.resource_path', return_value=Path(td)/'render.lock'):
         root=Path(td);os.chdir(root)
         try:
             template=yaml.safe_load((ROOT/'config.example.yaml').read_text(encoding='utf-8'))

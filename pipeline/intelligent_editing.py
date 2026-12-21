@@ -159,6 +159,45 @@ def source_classification(config,source,text):
     return cls
 
 
+def uncategorized_policy_enabled(config):
+    opts=config.get('editing_v12',{})
+    policy=config.get('automation_policy',{})
+    return (opts.get('enabled') is True and opts.get('allow_uncategorized_full_frame',True) is True
+            and not opts.get('require_manual_review') and policy.get('enabled') is not False
+            and policy.get('mode') in ('automatic_private','automatic_public'))
+
+
+def uncategorized_full_frame_allowed(config,source,text,cls,layout):
+    """Permit an unclassified highlight without inventing a predicted category.
+
+    Only verified configured remote sources, automatic profiles, full-frame
+    rendering and usable real transcript evidence qualify. Conflicting format
+    cues or known niche mismatches always retain the review hold. Media and
+    authorization validation and duplicate checks still run independently.
+    """
+    if not uncategorized_policy_enabled(config) or canonical_layout(layout) not in ('original','blurred_background'):
+        return False
+    if cls.get('category')!='general' or cls.get('confidence')!='low' or cls.get('reason')!='uncertain or conflicting evidence':
+        return False
+    if not source.get('url') or not source.get('verified_category') or not str(source.get('title') or '').strip():
+        return False
+    if not isinstance(text,str) or len(re.findall(r'\b\w+\b',text))<8:
+        return False
+    title=re.sub(r'[_–—-]',' ',str(source['title']).lower())
+    words=re.sub(r'[_–—-]',' ',text.lower())
+    cues={k for k,p in CUES.items() if re.search(p,title) or re.search(p,words)}
+    if re.search(r'पॉडकास्ट|इंटरव्यू|साक्षात्कार',title+' '+words): cues.add('podcast')
+    if len(cues)>1: return False
+    niche=config.get('editing_v12',{}).get('niche','mixed')
+    category=source['verified_category']
+    if niche=='mixed': return True
+    if niche=='gaming':
+        return category in ('general','gaming','irl','comedy') and cues.issubset({'gaming','irl','sports','reaction'})
+    if niche=='podcast':
+        return category in ('podcast','interview') and cues.issubset({'podcast'})
+    return False
+
+
 def decide(config, path, highlight):
     opts=config.get('editing_v12',{}); source=config.get('_source_context',{})
     cls=source_classification(config,source,highlight.get('transcript'))
@@ -195,10 +234,11 @@ def decide(config, path, highlight):
     words=len(re.findall(r'\b\w+\b',str(highlight.get('transcript',''))))
     reasons=[]
     if not visual['pass']: reasons.append('source visual samples insufficient')
-    if cls['confidence']=='low': reasons.append('content type uncertain')
+    unknown_ok=uncategorized_full_frame_allowed(config,source,highlight.get('transcript'),cls,mode)
+    if cls['confidence']=='low' and not unknown_ok: reasons.append('content type uncertain')
     if not matched and kind!='general': reasons.append('content does not match channel niche')
     if kind=='podcast' and words<20: reasons.append('insufficient speech context')
-    return dict(classification=cls,source_visual=visual,layout=mode,facecam=region,review_reasons=reasons)
+    return dict(classification=cls,source_visual=visual,layout=mode,facecam=region,review_reasons=reasons,uncategorized_full_frame=unknown_ok,uncategorized_niche=expected if unknown_ok else None)
 
 
 def adjust_highlights(highlights,transcript,lo,hi):
@@ -344,6 +384,9 @@ def render(config,video_path,transcript,highlight,output_directory):
     c['layout']['fast_background']=True
     result=CreativeVideoEditor(c).render_clip(video_path,transcript,highlight,output_directory)
     canonical=canonical_layout(result['layout'])
+    if decision.get('uncategorized_full_frame') and canonical not in ('original','blurred_background'):
+        decision['uncategorized_full_frame']=False
+        decision['review_reasons'].append('content type uncertain')
     try: output_visual=sample_quality(result['video'],0,result['duration'],layout=canonical)
     except Exception: output_visual={'pass':False}
     if not output_visual.get('pass'): decision['review_reasons'].append('rendered visual samples insufficient')
@@ -447,6 +490,10 @@ def eligible(config,clip):
     if opts.get('pause_uploads',True): return False
     try:
         path=Path(clip['video_path']); evidence=json.loads(evidence_path(path).read_text(encoding='utf-8'))
+        if evidence.get('decision',{}).get('uncategorized_full_frame') and not evidence.get('human_reviewed'):
+            if (not uncategorized_policy_enabled(config) or canonical_layout(evidence.get('actual_layout')) not in ('original','blurred_background')
+                    or evidence['decision'].get('uncategorized_niche')!=opts.get('niche','mixed')):
+                return False
         if not clip.get('source_url'):
             from pipeline.publishing_authorization import PublishingAuthorization
             if evidence.get('local_human_review') is not True or not PublishingAuthorization(config).verify(clip)[0]: return False

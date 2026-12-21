@@ -75,8 +75,24 @@ class LinuxTests(unittest.TestCase):
             run_console(['/some path/python','script.py','--parent','a; b'])
             self.assertEqual(pop.call_args.args[0],['/usr/bin/gnome-terminal','--','/some path/python','script.py','--parent','a; b'])
             self.assertTrue(pop.call_args.kwargs['start_new_session'])
+        with patch('clipforge_desktop.sys.platform','linux'),patch('clipforge_desktop.shutil.which',side_effect=lambda n:'/usr/bin/ptyxis' if n=='ptyxis' else None),patch('clipforge_desktop.subprocess.Popen') as pop:
+            run_console(['/some path/python','script.py'])
+            self.assertEqual(pop.call_args.args[0],['/usr/bin/ptyxis','--','/some path/python','script.py'])
+            self.assertTrue(pop.call_args.kwargs['start_new_session'])
         with patch('clipforge_desktop.sys.platform','linux'),patch('clipforge_desktop.shutil.which',return_value=None):
             with self.assertRaisesRegex(RuntimeError,'terminal'):run_console(['python'])
+    @unittest.skipIf(os.name=='nt','symlink privileges may be unavailable on Windows')
+    def test_workspace_inside_symlink_containment(self):
+        from pipeline import workspace_auth as wa
+        with tempfile.TemporaryDirectory() as td:
+            base=Path(td);ws=base/'ws';actual=ws/'actual';prof=ws/'data/profiles/podcast'
+            actual.mkdir(parents=True);prof.mkdir(parents=True)
+            (ws/'link').symlink_to(actual,target_is_directory=True)
+            ext_link=base/'ext_link'
+            ext_link.symlink_to(ws,target_is_directory=True)
+            with self.assertRaises(ValueError):wa.inside(ws,'link/token.json')
+            with self.assertRaises(ValueError):wa.inside(ws,ws/'link/token.json')
+            with self.assertRaises(ValueError):wa.inside(ws,ext_link/'data/profiles/podcast/config.yaml')
     @unittest.skipUnless(os.name=='posix','POSIX file modes')
     def test_linux_token_and_windows_token_refusal(self):
         with tempfile.TemporaryDirectory() as td:

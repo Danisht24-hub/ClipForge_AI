@@ -166,6 +166,8 @@ def main():
         args.config
     )
 
+    from pipeline.channel_lifecycle import resolve_config_paths
+    config = resolve_config_paths(Path.cwd(), config)
     worker = SourceMonitorWorker(
         config
     )

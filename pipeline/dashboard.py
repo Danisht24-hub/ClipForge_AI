@@ -242,7 +242,7 @@ def make_handler(app):
             # No URL, token, or request-body logging.
             pass
         def allowed_host(self):
-            return self.headers.get('Host')==f'127.0.0.1:{self.server.server_port}'
+            return self.headers.get_all('Host')==[f'127.0.0.1:{self.server.server_port}']
         def security_headers(self):
             self.send_header('Cache-Control','no-store')
             self.send_header('X-Content-Type-Options','nosniff')

@@ -1,0 +1,58 @@
+CLIPFORGE RC5 — RELEASE GATES AND PRIVATE TEST HANDOFF
+
+Historical evidence (RC3, native Windows; see RELEASE_EVIDENCE.txt)
+- Setup passed with Python 3.11.9, dependency checks, model-cache presence.
+- Two isolated local accounts, local channel creation, login/logout, cross-
+  account session protection, safe local default and synthetic encode/decode.
+- Installer built; native extraction self-test passed.
+- Live OAuth/upload and true model inference were not tested by that smoke.
+- A later real CPU Creator acceptance test on the same Windows PC passed.
+- RC5 uses the RC3 dependency versions as constraints on Windows. RC5 native
+  installer build and extraction self-test were subsequently reported by the
+  owner. Fresh-device installation remains unverified.
+
+Repeat before public distribution
+[DEFERRED] Fresh Windows x64 account or another PC, not a developer workspace.
+  The owner has only one available Windows PC. Do before wider distribution.
+[ ] Install the RC5 candidate and run Verify_ClipForge.cmd.
+[ ] Run Verify_ClipForge_EndToEnd.cmd on a 20–180 second owned speech video.
+[ ] Fresh user registration, invalid names, wrong passwords, logout and restart.
+[ ] Verify local workspace isolation and deletion/recovery; no original files.
+[ ] Verify local previews, captions, quality gates and render output.
+[ ] Live Desktop OAuth grant on a disposable channel; check exact destination.
+[ ] Private test upload only, then inspect video in YouTube Studio.
+[ ] Test interrupted upload, duplicate prevention, token revocation,
+    user-requested data removal and cache/backup cleanup on test data.
+[ ] Confirm no private tokens/client configs or runtime data in manifest/payload.
+[ ] Check licensing for application code and third-party components; replace
+    the existing placeholder LICENSE with the owner's approved license.
+    Inventory_ClipForge_Dependencies.cmd generates local package metadata for review.
+[ ] Decide whether unsigned Windows distribution is acceptable to tester.
+    Public signing/trust and long-term support may require additional resources.
+
+Google and YouTube production gates (review owner must perform)
+- Public homepage, privacy notice and support contact that accurately reflect
+  actual build; verify control of authorized domain. Prepare evidence showing
+  sign-in, scopes, local data usage, upload control and deletion.
+- Register the production Desktop OAuth client, minimize scopes and complete
+  applicable Google verification. Do not reuse live personal tokens or
+  publish a private testing client as a production release.
+- Review developer policies: no unauthorized acquisition; data usage,
+  retention, refresh/revocation and user-requested deletion must match app.
+- Use the current YouTube audit/quota requirements for the production project;
+  verify actual restrictions with Google before making publishing promises.
+- Do not claim approval, unlimited users, public upload readiness, or successful
+  live tests until supported by actual evidence. App code still has unresolved
+  API retention/deletion gates in tools/release_readiness.py.
+
+Official references (reviewed 2026-12-19)
+https://developers.google.com/identity/protocols/oauth2/production-readiness/sensitive-scope-verification
+https://developers.google.com/identity/protocols/oauth2/production-readiness/overview
+https://developers.google.com/youtube/terms/developer-policies
+https://developers.google.com/youtube/data/guides/quota_and_compliance_audits
+
+Release description draft (only after gates pass)
+"ClipForge AI is a desktop tool for local transcription and vertical clip
+creation. User workspaces, videos and processing stay on-device. Optional
+YouTube publishing is available only through the user's authorized channel.
+The application requires Windows x64, Python 3.11 and FFmpeg."

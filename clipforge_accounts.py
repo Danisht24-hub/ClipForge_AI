@@ -7,6 +7,11 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import http.client
+import socket
+import threading
+import time
+import webbrowser
 
 from pipeline.workspace_auth import account_record, no_links
 from pipeline.workspace_setup import inspect_workspace, provision
@@ -34,7 +39,25 @@ def doctor():
     return not missing
 
 
-def launch(path, port):
+def open_login_when_ready(proc,port,username,timeout=30):
+    """Open only the matching local account on a successfully started Master."""
+    deadline=time.monotonic()+timeout
+    while proc.poll() is None and time.monotonic()<deadline:
+        connection=http.client.HTTPConnection('127.0.0.1',port,timeout=1)
+        try:
+            connection.request('GET','/login')
+            response=connection.getresponse()
+            text=response.read(256*1024).decode('utf-8',errors='replace')
+            if response.status==200 and f'<h2>{username}</h2>' in text and 'action="/login"' in text:
+                if proc.poll() is None: webbrowser.open(f'http://127.0.0.1:{port}/')
+                return True
+        except (OSError,http.client.HTTPException): pass
+        finally:connection.close()
+        time.sleep(.15)
+    return False
+
+
+def launch(path, port, *, open_browser=False):
     path, record = inspect_workspace(path)
     if not 1024 <= port <= 65000:
         raise ValueError('Choose a loopback port between 1024 and 65000')
@@ -45,8 +68,21 @@ def launch(path, port):
     print('Account:', record['username'])
     print(f'Open http://127.0.0.1:{port}/ and sign in with your local workspace password.', flush=True)
     print('The existing production installation is separate. Stop it first if GPU or disk contention is possible.', flush=True)
-    # Run in the foreground so stopping the terminal follows the engine shutdown path.
-    return subprocess.call([sys.executable, str(path/'clipforge.py'), 'master', '--port', str(port)], cwd=path, env=env)
+    # Refuse an occupied port before prompting for a password in a browser.
+    with socket.socket() as probe:
+        try: probe.bind(('127.0.0.1',port))
+        except OSError as exc: raise ValueError('Workspace port is already in use; select another port') from exc
+    # Keep an interactive terminal for normal shutdown. Browser opening is
+    # best-effort and never sends a password or auth cookie.
+    with subprocess.Popen([sys.executable, str(path/'clipforge.py'), 'master', '--port', str(port)],cwd=path,env=env) as proc:
+        if open_browser:
+            threading.Thread(target=open_login_when_ready,args=(proc,port,record['username']),daemon=True).start()
+        try: return proc.wait()
+        except KeyboardInterrupt:
+            try: return proc.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                print('Workspace is still shutting down. Wait for the terminal to finish.',flush=True)
+                return proc.wait()
 
 
 def main():
@@ -54,7 +90,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest='command', required=True)
     r = sub.add_parser('register'); r.add_argument('--name', required=True); r.add_argument('--parent', type=Path); r.add_argument('--timezone', default='Asia/Kolkata'); r.add_argument('--launch', action='store_true'); r.add_argument('--port', type=int, default=8872)
-    l = sub.add_parser('launch'); l.add_argument('--workspace', type=Path, required=True); l.add_argument('--port', type=int, default=8872)
+    l = sub.add_parser('launch'); l.add_argument('--workspace', type=Path, required=True); l.add_argument('--port', type=int, default=8872); l.add_argument('--open-browser',action='store_true')
     s = sub.add_parser('list'); s.add_argument('--parent', type=Path)
     w = sub.add_parser('register-web'); w.add_argument('--parent',type=Path); w.add_argument('--timezone',default='Asia/Kolkata'); w.add_argument('--setup-port',type=int,default=8871); w.add_argument('--port',type=int,default=8872); w.add_argument('--launch',action='store_true'); w.add_argument('--open-browser',action='store_true')
     for command in ('change-password','reset-password','timezone'):
@@ -64,7 +100,7 @@ def main():
     a = p.parse_args()
     try:
         if a.command == 'doctor': return int(not doctor())
-        if a.command == 'launch': return launch(a.workspace, a.port)
+        if a.command == 'launch': return launch(a.workspace, a.port,open_browser=a.open_browser)
         if a.command in ('change-password','reset-password','timezone'):
             if not sys.stdin.isatty(): raise ValueError('Use an interactive terminal; never pass passwords on the command line')
             path, record = inspect_workspace(a.workspace)
@@ -105,7 +141,7 @@ def main():
             if a.launch and a.setup_port == a.port: raise ValueError('Choose separate setup and dashboard ports')
             workspace=browser_register(ROOT,parent,a.timezone,a.setup_port,open_browser=a.open_browser)
             print('Workspace created:',workspace)
-            if a.launch: return launch(workspace,a.port)
+            if a.launch: return launch(workspace,a.port,open_browser=a.open_browser)
             print(f'Launch: python clipforge_accounts.py launch --workspace "{workspace}" --port {a.port}')
             return 0
         if not sys.stdin.isatty(): raise ValueError('Register in an interactive terminal; never pass passwords on the command line')
@@ -125,4 +161,17 @@ def main():
         return 1
 
 
-if __name__ == '__main__': raise SystemExit(main())
+def run_cli():
+    """Keep desktop-launched consoles readable on error; CLI use remains unchanged."""
+    try: code=main()
+    except SystemExit as exc:code=exc.code if isinstance(exc.code,int) else 1
+    except Exception:
+        if os.environ.get('CLIPFORGE_DESKTOP_KEEP_CONSOLE')!='1':raise
+        import traceback
+        traceback.print_exc();code=1
+    if code and os.environ.get('CLIPFORGE_DESKTOP_KEEP_CONSOLE')=='1' and sys.stdin.isatty():
+        try:input('Workspace command failed. Read the message above. Press Enter to close this terminal. ')
+        except (EOFError,KeyboardInterrupt):pass
+    return code
+
+if __name__ == '__main__': raise SystemExit(run_cli())

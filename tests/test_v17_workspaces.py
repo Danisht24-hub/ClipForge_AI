@@ -51,6 +51,21 @@ class AccountTests(unittest.TestCase):
         now[0] += wa.SESSION_SECONDS
         self.assertFalse(a.authenticated(headers))
 
+    def test_reject_ambiguous_auth_forms(self):
+        from email.message import Message
+        from io import BytesIO
+        gate = wa.WorkspaceAuth(wa.new_account('alice', PASSWORD, 'UTC'))
+        body = urlencode(dict(csrf=gate.nonce, password=PASSWORD)).encode()
+        for extra, value in [('Origin', 'https://example.invalid'), ('Content-Length', '3'),
+                             ('Content-Type', 'text/html'), ('Transfer-Encoding', 'chunked')]:
+            headers = Message()
+            headers['Origin'] = 'http://127.0.0.1:8872'
+            headers['Content-Length'] = str(len(body))
+            headers['Content-Type'] = 'application/x-www-form-urlencoded'
+            headers[extra] = value
+            with self.assertRaises(ValueError):
+                gate.read_form(SimpleNamespace(headers=headers, path='/login', rfile=BytesIO(body)),8872)
+
     def test_invalid_inputs(self):
         for name in ('../escape', 'A', 'x/y', 'one two'):
             with self.assertRaises(ValueError): wa.new_account(name, PASSWORD, 'UTC')

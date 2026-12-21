@@ -16,7 +16,7 @@ from pipeline.workspace_auth import WorkspaceAuth,new_account,ACCOUNT_FILE
 from pipeline.dashboard_ux import CSS,decorate
 from pipeline.workspace_management import SetupSession
 from pipeline.workspace_setup import REQUIRED
-from clipforge_desktop import workspace_choices,account_command,port_number
+from clipforge_desktop import workspace_choices,account_command,port_number,original_master_command
 
 class Forms(HTMLParser):
     def __init__(self,html):
@@ -68,6 +68,29 @@ class UI(unittest.TestCase):
             for invalid in (8772,8871,80,'bad',True):
                 with self.assertRaises(ValueError):port_number(invalid)
             with self.assertRaises(ValueError):account_command(root,'launch',workspace=parent/'clipforge-invalid')
+
+    def test_original_project_command(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td); (root/'clipforge.py').write_text('# fixture'); (root/'config.yaml').write_text('{}')
+            py=root/'.venv'/('Scripts/python.exe' if os.name=='nt' else 'bin/python');py.parent.mkdir(parents=True);py.write_text('# fixture')
+            cmd=original_master_command(root)
+            self.assertEqual(cmd,[str(py),'-u',str(root/'clipforge.py'),'master','--port','8772','--autostart'])
+            for marker in ('CLIPFORGE_LOCAL_ONLY.txt','workspace.account.json'):
+                (root/marker).write_text('fixture')
+                with self.assertRaises(ValueError):original_master_command(root)
+                (root/marker).unlink()
+            (root/'config.yaml').unlink()
+            with self.assertRaises(ValueError):original_master_command(root)
+
+    def test_desktop_error_console_retained_only_on_failure(self):
+        from unittest.mock import patch
+        from clipforge_accounts import run_cli
+        with patch('clipforge_accounts.main',return_value=1),patch('clipforge_accounts.sys.stdin.isatty',return_value=True),patch.dict(os.environ,{'CLIPFORGE_DESKTOP_KEEP_CONSOLE':'1'}),patch('builtins.input',return_value='') as confirm:
+            self.assertEqual(run_cli(),1);confirm.assert_called_once()
+        with patch('clipforge_accounts.main',return_value=0),patch.dict(os.environ,{'CLIPFORGE_DESKTOP_KEEP_CONSOLE':'1'}),patch('builtins.input') as confirm:
+            self.assertEqual(run_cli(),0);confirm.assert_not_called()
+        with patch('clipforge_accounts.main',return_value=1),patch.dict(os.environ,{'CLIPFORGE_DESKTOP_KEEP_CONSOLE':'0'}),patch('builtins.input') as confirm:
+            self.assertEqual(run_cli(),1);confirm.assert_not_called()
 
 @unittest.skipUnless('--browser' in sys.argv,'optional Chromium layout checks; use --browser')
 class Browser(unittest.TestCase):

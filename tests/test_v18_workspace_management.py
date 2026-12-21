@@ -1,5 +1,6 @@
 """Offline tests of browser registration, credential rotation and stopped-workspace safeguards."""
 import http.client
+import shutil
 import json
 import sys
 import tempfile
@@ -93,4 +94,34 @@ class WorkspaceManagement(unittest.TestCase):
                 self.assertTrue(wm.verify_password(wa.account_record(session.result),PASS))
             finally:server.shutdown();server.server_close();th.join(5)
 
-if __name__=='__main__':unittest.main(verbosity=2)
+@unittest.skipUnless('--browser' in sys.argv,'optional real browser registration check')
+class BrowserRegistration(unittest.TestCase):
+    def test_real_browser_post_origin(self):
+        try: from playwright.sync_api import sync_playwright
+        except ImportError: self.skipTest('Playwright unavailable')
+        binary=shutil.which('chromium') or shutil.which('chromium-browser')
+        if not binary:self.skipTest('Chromium unavailable')
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td); session=wm.SetupSession(root,root,provisioner=lambda *a:root/'done')
+            server=HTTPServer(('127.0.0.1',0),wm.make_handler(session));port=server.server_port
+            t=threading.Thread(target=server.serve_forever,daemon=True);t.start()
+            try:
+                with sync_playwright() as pw:
+                    browser=pw.chromium.launch(executable_path=binary,args=['--no-sandbox'])
+                    try:
+                        page=browser.new_page(); origins=[]
+                        page.on('request',lambda r:origins.append(r.all_headers().get('origin')) if r.method=='POST' else None)
+                        page.goto(f'http://127.0.0.1:{port}/')
+                        name=page.locator('[name=name]'); self.assertIn('No spaces',page.locator('#workspace-name-help').inner_text())
+                        for invalid in ('Abhishek','ab','ab cd','ab@cd','1abc'):
+                            name.fill(invalid); self.assertFalse(name.evaluate('(e)=>e.checkValidity()'),invalid)
+                        for valid in ('abc','abhishek_kumar','ab-c1'):
+                            name.fill(valid);self.assertTrue(name.evaluate('(e)=>e.checkValidity()'),valid)
+                        for k,v in {'code':session.code,'name':'alice','password':PASS,'confirm':PASS}.items():page.locator(f'[name={k}]').fill(v)
+                        page.locator('[name=private]').check(); page.get_by_role('button',name='Create workspace').click();page.wait_for_load_state()
+                        self.assertEqual(origins,[f'http://127.0.0.1:{port}'])
+                        self.assertEqual(session.result,root/'done');self.assertIn('Workspace created',page.locator('body').inner_text())
+                    finally:browser.close()
+            finally:server.shutdown();server.server_close();t.join(5)
+
+if __name__=='__main__':unittest.main(argv=[sys.argv[0]],verbosity=2)

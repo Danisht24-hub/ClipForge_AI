@@ -426,7 +426,7 @@ def serve(root,port=8772,autostart=False):
         master=None; server=None
         class Handler(BaseHTTPRequestHandler):
             def log_message(self,*args): pass
-            def good(self): return self.headers.get('Host')==f'127.0.0.1:{port}' and self.path in ('/','/api/master-status','/master-status.js','/dashboard-actions.js','/login','/logout')
+            def good(self): return self.headers.get_all('Host')==[f'127.0.0.1:{port}'] and self.path in ('/','/api/master-status','/master-status.js','/dashboard-actions.js','/login','/logout')
             def redirect(self, path, cookie=None):
                 self.send_response(303); self.send_header('Location',path); self.send_header('Cache-Control','no-store'); self.send_header('Content-Length','0')
                 if cookie: self.send_header('Set-Cookie',cookie)
