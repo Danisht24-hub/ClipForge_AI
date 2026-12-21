@@ -3,6 +3,7 @@ import time
 import threading
 import logging
 import socket
+import sqlite3
 import httplib2
 import requests
 
@@ -545,6 +546,15 @@ class PublishingWorker:
         try:
 
             if execute or maintenance:
+                from pipeline.api_data_retention import expire_settled_public_uploads
+                try:
+                    expiry = expire_settled_public_uploads(self._config_root, self.config)
+                except (ValueError, RuntimeError, OSError, sqlite3.Error):
+                    self.logger.warning('API metadata maintenance could not verify safe expiry; publishing held')
+                    return 'api_retention_hold'
+                if expiry['held']:
+                    self.logger.warning('API metadata review required (%s records); publishing held', expiry['held'])
+                    return 'api_retention_hold'
                 self.cleanup_media()
             if maintenance and not execute:
                 return 'maintenance_only'

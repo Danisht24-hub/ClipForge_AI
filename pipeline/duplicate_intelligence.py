@@ -138,7 +138,12 @@ class DuplicateIndex:
                 row=c.execute('SELECT * FROM clip_fingerprints WHERE queue_id=?',(clip['id'],)).fetchone()
                 if row and metadata is None:
                     fp=json.loads(row['fingerprint'])
-                    if historical and clip.get('status') in {'uploaded','published'} and clip.get('youtube_video_id') and not Path(clip['video_path']).exists():
+                    # The local expiry receipt preserves duplicate protection after
+                    # a settled remote identifier is deleted. Never bypass the hash
+                    # check for a current upload or an unverified historical row.
+                    expired = (historical and c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='api_metadata_expirations'").fetchone()
+                               and c.execute("SELECT 1 FROM api_metadata_expirations WHERE queue_id=?",(clip['id'],)).fetchone())
+                    if historical and clip.get('status') in {'uploaded','published'} and (clip.get('youtube_video_id') or expired) and not Path(clip['video_path']).exists():
                         pass  # durable historical evidence; current upload must still have media
                     elif PublishingQueue.calculate_hash(clip['video_path'])!=fp['hash']:
                         raise ValueError('Clip changed since fingerprinting')
