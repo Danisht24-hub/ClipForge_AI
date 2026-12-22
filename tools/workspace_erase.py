@@ -13,6 +13,14 @@ from pipeline.workspace_management import offline_workspace, verify_password
 from pipeline.application_lock import ApplicationLock
 
 MARKER='workspace.erasing'
+# A stopped workspace can have stale local operational records. Only these
+# specific recoverable state checks can be overridden for permanent erasure.
+STALE_STATE_MESSAGES=frozenset({
+    'Creator Studio job is pending or running; resolve it first.',
+    'A processing job is still recorded as running; resolve it before changing this profile.',
+    'Unresolved or in-flight upload; reconcile before permanent deletion.',
+    'Unresolved upload or schedule reservation; reconcile before permanent deletion.',
+})
 
 
 def fail(exc):
@@ -35,6 +43,37 @@ def inventory(root):
                     raise ValueError("Shared hard-linked file found; automatic removal refused.")
                 files.append(p)
     return files,dirs
+
+
+def store_counts(root, files):
+    """Count file categories without reading contents or exposing names/paths.
+
+    Categories overlap, e.g. a database backup is both a database and a
+    backup. All files, including unclassified ones, are removed on erasure.
+    These are inventory hints, not an API-data discovery guarantee.
+    """
+    counts=dict(total_files=len(files), total_bytes=0, credential_files=0,
+                database_files=0, database_sidecars=0, identity_receipts=0,
+                log_files=0, backup_files=0, media_files=0)
+    for f in files:
+        parts=tuple(x.lower() for x in f.relative_to(root).parts)
+        name=parts[-1]
+        counts['total_bytes']+=f.stat().st_size
+        if 'credentials' in parts or name in ('token.json','playlist_token.json'):
+            counts['credential_files']+=1
+        if f.suffix.lower() in ('.db','.sqlite','.sqlite3'):
+            counts['database_files']+=1
+        if name.endswith(('-wal','-shm','-journal')):
+            counts['database_sidecars']+=1
+        if 'channel_identity' in parts:
+            counts['identity_receipts']+=1
+        if 'logs' in parts or f.suffix.lower()=='.log':
+            counts['log_files']+=1
+        if any('backup' in x for x in parts) or f.suffix.lower() in ('.bak','.zip'):
+            counts['backup_files']+=1
+        if f.suffix.lower() in ('.mp4','.mov','.webm','.mkv','.wav','.mp3','.m4a','.srt','.vtt'):
+            counts['media_files']+=1
+    return counts
 
 
 def check_target(path, source):
@@ -97,9 +136,11 @@ def pause_profiles(configs, withdraw, save_config):
 
 
 def operate(path,source,*,apply=False,password=None,confirmation=None,remote_revoked=False,
-            revoke_online=False,external_verified=False,shared_grant_ack=False,send=None):
+            revoke_online=False,external_verified=False,shared_grant_ack=False,discard_unresolved=False,send=None):
     root,rec=check_target(path,source)
     enhanced = revoke_online or external_verified
+    if discard_unresolved and not enhanced:
+        raise ValueError('Discarding unresolved history is restricted to explicit full workspace erasure.')
     if revoke_online and external_verified:
         raise ValueError('Choose exactly one revocation method.')
     if enhanced:
@@ -122,12 +163,19 @@ def operate(path,source,*,apply=False,password=None,confirmation=None,remote_rev
         auth.validate_profiles(root,configs)
         locks={creation_lock, root/'data/master.lock', root/'data/shared_processing.lock',root/'data/creator_jobs/creator.lock'}
         blockers=[]
+        unresolved=[]
         known=set()
         for name,p in configs.items():
             cfg=cl.read_config(p)
             locks.update(cl.lock_paths(root,cfg))
             try: cl.check_idle(root,cfg,erase=True)
-            except ValueError as e: blockers.append(str(e))
+            except ValueError as e:
+                if enhanced and str(e) in STALE_STATE_MESSAGES:
+                    unresolved.append(str(e))
+                    if discard_unresolved is not True:
+                        blockers.append('Unresolved local history: explicit discard confirmation required.')
+                else:
+                    blockers.append(str(e))
             token=auth.inside(root,cfg.get('youtube',{}).get('token_path','credentials/token.json'))
             if enhanced:
                 from pipeline.privacy_revocation import paths
@@ -139,7 +187,19 @@ def operate(path,source,*,apply=False,password=None,confirmation=None,remote_rev
         for f in files:
             if not enhanced and f.is_relative_to(root/'credentials') and f.name.lower() in ('token.json','playlist_token.json'):
                 blockers.append('Saved OAuth token found in credentials; revoke and disconnect first.')
-        report={'profile_count':len(configs),'file_count':len(files),'blockers':sorted(set(blockers)), 'erased':False}
+        token_files={f for f in files if f.name.lower() in ('token.json','playlist_token.json')}
+        if revoke_online:
+            if token_files-known:
+                blockers.append('Untracked OAuth credential found; verify all grants externally before erasure.')
+            if not any(p.exists() for p in known):
+                blockers.append('No saved grants found. Review Google Account connections and choose external confirmation.')
+        report={'profile_count':len(configs),'file_count':len(files),'blockers':sorted(set(blockers)),
+                'store_inventory':store_counts(root,files),'configured_token_files_present':sum(p.exists() for p in known),
+                'untracked_token_files':len(token_files-known) if enhanced else None,
+                'profiles_with_unresolved_local_state':len(unresolved),
+                'unresolved_history_discard_authorized':discard_unresolved is True,
+                'external_copies_verified':False,'remote_videos_modified':False,
+                'workspace_absence_verified':False,'erased':False}
         if not apply: return report
         if blockers: raise ValueError('Erasure refused: '+ '; '.join(sorted(set(blockers))))
         if enhanced:
@@ -165,6 +225,9 @@ def operate(path,source,*,apply=False,password=None,confirmation=None,remote_rev
         if f!=marker: f.unlink()
     for d in sorted(dirs,key=lambda x:len(x.parts),reverse=True): d.rmdir()
     marker.unlink();root.rmdir()
+    if root.exists() or root.is_symlink():
+        raise RuntimeError('Workspace absence could not be confirmed.')
+    report['workspace_absence_verified']=True
     report['erased']=True
     return report
 
@@ -188,6 +251,8 @@ def main():
                 kwargs={'apply':True,'password':password,'confirmation':input('Type REVOKE AND ERASE followed by workspace username: '),
                         'revoke_online':choice=='A','external_verified':choice=='B',
                         'shared_grant_ack':input('Type REVIEWED ALL GRANTS to confirm the grant review and shared-grant impact: ')=='REVIEWED ALL GRANTS'}
+                print('Optional: discard unresolved LOCAL job/upload history after all workers stop. This does NOT cancel remote schedules. Re-creating this workspace will not restore duplicate-upload history.')
+                kwargs['discard_unresolved']=input('Type DISCARD LOCAL JOB HISTORY to authorize, or press Enter to refuse: ')=='DISCARD LOCAL JOB HISTORY'
             else:
                 kwargs={'apply':True,'password':password,'confirmation':input('Type ERASE followed by workspace username: '),'remote_revoked':input('Type REVOKED to confirm Google authorization has been revoked and all external grants reviewed: ')=='REVOKED'}
         result=operate(a.workspace,SOURCE,**kwargs)

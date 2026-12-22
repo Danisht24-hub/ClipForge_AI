@@ -24,8 +24,8 @@ Repeat before public distribution
 [ ] Test interrupted upload, duplicate prevention, token revocation,
     user-requested data removal and cache/backup cleanup on test data.
 [ ] Confirm no private tokens/client configs or runtime data in manifest/payload.
-[ ] Check licensing for application code and third-party components; replace
-    the existing placeholder LICENSE with the owner's approved license.
+[ ] Review third-party dependencies, model and asset licenses/notices.
+    The owner-approved proprietary application LICENSE is in the repository.
     Inventory_ClipForge_Dependencies.cmd generates local package metadata for review.
 [ ] Decide whether unsigned Windows distribution is acceptable to tester.
     Public signing/trust and long-term support may require additional resources.
@@ -56,3 +56,13 @@ Release description draft (only after gates pass)
 creation. User workspaces, videos and processing stay on-device. Optional
 YouTube publishing is available only through the user's authorized channel.
 The application requires Windows x64, Python 3.11 and FFmpeg."
+
+
+Post-RC5 source-review evidence (22 December 2026)
+[X] Offline whole-workspace erasure fixtures, including archived profiles,
+    local backups/logs/credential stores and stale local job confirmation.
+[X] Offline mocked Google refresh rejection, publishing gate and reconnection.
+[ ] Repeat against a disposable workspace in the rebuilt Windows package.
+[ ] Validate actual remote grant revocation and complete API-data deletion,
+    including residual upload identifiers, external copies, archived profiles
+    and behavior when a device is offline. No production approval claimed.

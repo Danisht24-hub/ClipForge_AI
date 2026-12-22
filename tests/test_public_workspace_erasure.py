@@ -1,5 +1,6 @@
 """Disposable offline fixtures. No real account or Google network calls."""
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -104,6 +105,87 @@ class ErasureTests(unittest.TestCase):
         send=Mock(return_value=True)
         with self.assertRaisesRegex(ValueError,'No saved grants'): self.erase(send=send)
         send.assert_not_called()
+
+    def test_all_local_stores_erased_and_external_copy_preserved(self):
+        # Only synthetic, disposable artifacts: actual workspaces are never selected.
+        from pipeline.publishing_queue import PublishingQueue
+        from pipeline.upload_recovery import UploadRecoveryManager
+        cfg=cl.read_config(self.config)
+        db=self.root/Path(cfg['publishing']['database_path'])
+        PublishingQueue(db);UploadRecoveryManager(db)
+        with sqlite3.connect(db) as con:
+            con.execute("CREATE TABLE IF NOT EXISTS analytics_snapshots(id INTEGER PRIMARY KEY,queue_id INTEGER,observed_at TEXT)")
+            con.execute("INSERT INTO analytics_snapshots VALUES (1,1,'fixture')")
+        artifacts=('data/channel_identity/alpha.json','logs/worker.log',
+                   'data/patch_backups/backup.zip','credentials/old/token.json',
+                   'data/sample.sqlite-wal','data/sample.sqlite-shm',
+                   'output/generated.mp4','data/transcript.srt','misc/unknown.bin')
+        for rel in artifacts:
+            p=self.root/rel;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(b'fictional fixture')
+        external=self.root.parent/'external-copy.zip';external.write_bytes(b'external sentinel')
+        pre=operate(self.root,self.source,external_verified=True)
+        for key in ('credential_files','database_files','database_sidecars','identity_receipts','log_files','backup_files','media_files'):
+            self.assertGreater(pre['store_inventory'][key],0)
+        self.assertFalse(pre['workspace_absence_verified'])
+        self.assertTrue(self.root.exists())
+        self.assertTrue(all((self.root/rel).exists() for rel in artifacts))
+        send=Mock()
+        report=self.erase(revoke_online=False,external_verified=True,send=send)
+        send.assert_not_called()
+        self.assertTrue(report['workspace_absence_verified'])
+        self.assertTrue(report['erased'])
+        self.assertFalse(report['external_copies_verified'])
+        self.assertFalse(report['remote_videos_modified'])
+        self.assertFalse(self.root.exists())
+        self.assertEqual(external.read_bytes(),b'external sentinel')
+        self.assertEqual(self.outside.read_text(),'unchanged')
+
+    def test_archived_profiles_included_in_erasure(self):
+        archived=cl.archive(self.config)
+        self.assertTrue(archived.is_file())
+        create_profile(self.root,'beta','UC'+'y'*22,{},require_consent=True)
+        other_token=self.root/'credentials/profiles/beta/token.json'
+        other_token.parent.mkdir(parents=True,exist_ok=True)
+        other_token.write_text(json.dumps({'refresh_token':'fixture-b'}))
+        send=Mock(return_value=True)
+        report=self.erase(send=send)
+        self.assertEqual(report['profile_count'],2)
+        self.assertEqual(report['configured_token_files_present'],2)
+        self.assertEqual(send.call_count,2)
+        self.assertTrue(report['workspace_absence_verified'])
+
+    def test_stale_history_requires_separate_confirmation(self):
+        cfg=cl.read_config(self.config)
+        proc=self.root/Path(cfg['processing']['database_path'])
+        proc.parent.mkdir(parents=True,exist_ok=True)
+        with sqlite3.connect(proc) as db:
+            db.execute('CREATE TABLE processing_jobs(id INTEGER PRIMARY KEY,status TEXT)')
+            db.execute("INSERT INTO processing_jobs VALUES(1,'running')")
+        send=Mock(return_value=True)
+        pre=operate(self.root,self.source,revoke_online=True)
+        self.assertTrue(pre['blockers'])
+        self.assertEqual(pre['profiles_with_unresolved_local_state'],1)
+        with self.assertRaisesRegex(ValueError,'discard confirmation'):
+            self.erase(send=send)
+        send.assert_not_called()
+        self.assertTrue(proc.exists())
+        with ApplicationLock(self.root/'data/master.lock'):
+            with self.assertRaises(RuntimeError):
+                self.erase(send=send,discard_unresolved=True)
+        send.assert_not_called()
+        result=self.erase(send=send,discard_unresolved=True)
+        self.assertTrue(result['workspace_absence_verified'])
+        self.assertTrue(result['unresolved_history_discard_authorized'])
+        send.assert_called_once()
+
+    def test_corrupt_job_state_is_not_overridden(self):
+        p=self.root/'data/creator_jobs/alpha/job/state.json'
+        p.parent.mkdir(parents=True);p.write_text('not json')
+        send=Mock(return_value=True)
+        with self.assertRaises(ValueError):
+            self.erase(discard_unresolved=True,send=send)
+        send.assert_not_called()
+        self.assertTrue(p.exists())
 
     def test_launcher_command(self):
         command=account_command(self.source,'delete-workspace',workspace=self.root)

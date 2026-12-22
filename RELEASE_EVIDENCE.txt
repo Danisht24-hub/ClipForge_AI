@@ -54,3 +54,23 @@ Build_ClipForge_Distribution.cmd in a new extracted RC5 folder to create
 ClipForge_Setup.exe (unsigned); it performs an isolated archive extraction
 self-test, not a clean-PC install. Do not copy the installed workspace or
 virtual environment into a distributable package.
+
+22 December 2026 — post-RC5 source review (not a rebuilt installer)
+- Merged source adds expiry of eligible settled YouTube metadata, optional
+  grant revocation before whole-workspace erasure, and hourly active-profile
+  grant rechecks with fail-closed publishing on confirmed refresh rejection.
+- This follow-up verified 11 disposable workspace erasure tests, seven
+  release tests, seven grant-recheck tests (mocked Google SDK), and the
+  settled-metadata expiry suite, using Python 3.11 on Linux.
+- Synthetic active/archived profiles, credential files, databases and
+  sidecars, logs, local backups, clips and other files were removed with
+  the selected workspace directory. A separate external file was preserved.
+  All tests used fixtures; no real OAuth grants or user files were touched.
+- Full workspace deletion can explicitly discard unresolved local jobs after
+  worker locks are acquired. This cannot cancel a remote schedule and
+  removes local duplicate-upload history. Malformed job state still blocks.
+- Logical workspace absence is verified, not forensic erasure or deletion
+  of external copies. Offline devices, archived grant checks, automatic
+  all-store API-data erasure and live Google testing remain open gates.
+- The repository now uses the owner's all-rights-reserved source license.
+  Third-party dependency, model and asset notices still need review.
