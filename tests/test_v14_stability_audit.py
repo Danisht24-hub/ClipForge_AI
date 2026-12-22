@@ -85,15 +85,18 @@ def main():
     except ModuleNotFoundError as exc:
         print('SKIP worker maintenance/gate unit check: missing',exc.name)
     else:
-        worker=PublishingWorker.__new__(PublishingWorker)
-        worker.publishing_config={'enabled':True,'auto_upload':False}
-        worker.application_lock=Mock();worker.application_lock.acquire.return_value=True
-        worker.cleanup_media=Mock();worker.refresh_upload_gate=Mock()
-        worker._process_once_locked=Mock(side_effect=AssertionError('maintenance must not upload'))
-        assert worker.process_once(execute=False,maintenance=True)=='maintenance_only'
-        worker.cleanup_media.assert_called_once();worker.application_lock.release.assert_called_once()
-        worker.refresh_upload_gate.assert_not_called()
-        print('PASS: maintenance-only worker invokes cleanup but cannot enter upload flow')
+        with TemporaryDirectory() as worker_td:
+            worker=PublishingWorker.__new__(PublishingWorker)
+            worker.publishing_config={'enabled':True,'auto_upload':False}
+            worker._config_root=Path(worker_td).resolve()
+            worker.config={'source_acquisition':'legacy_development','publishing':worker.publishing_config}
+            worker.application_lock=Mock();worker.application_lock.acquire.return_value=True
+            worker.cleanup_media=Mock();worker.refresh_upload_gate=Mock()
+            worker._process_once_locked=Mock(side_effect=AssertionError('maintenance must not upload'))
+            assert worker.process_once(execute=False,maintenance=True)=='maintenance_only'
+            worker.cleanup_media.assert_called_once();worker.application_lock.release.assert_called_once()
+            worker.refresh_upload_gate.assert_not_called()
+            print('PASS: maintenance-only worker invokes cleanup but cannot enter upload flow')
     print('ALL V1.4 STABILITY AUDIT CHECKS PASSED')
 
 if __name__=='__main__': main()

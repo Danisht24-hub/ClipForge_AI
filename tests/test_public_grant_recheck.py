@@ -1,6 +1,7 @@
 """Offline grant-loss tests: no Google API, no live workspace or media mutation."""
 import json
 import sqlite3
+from contextlib import closing
 import tempfile
 import threading
 import time
@@ -32,7 +33,7 @@ class Checks(unittest.TestCase):
                                        original=self.path.read_bytes(),control_lock=threading.RLock())
         self.db=self.root/Path(c['publishing']['database_path'])
         self.db.parent.mkdir(parents=True,exist_ok=True)
-        with sqlite3.connect(self.db) as d:
+        with closing(sqlite3.connect(self.db)) as d, d:
             d.execute('CREATE TABLE IF NOT EXISTS publishing_queue(id INTEGER PRIMARY KEY,channel_id TEXT)')
             d.execute('CREATE TABLE IF NOT EXISTS analytics_snapshots(id INTEGER PRIMARY KEY,queue_id INTEGER,observed_at TEXT)')
             # create_profile may initialize no DB; create only simple required schema
@@ -48,7 +49,7 @@ class Checks(unittest.TestCase):
             self.assertFalse(self.app.oauth_running)
 
     def rows(self):
-        with sqlite3.connect(self.db) as d:return d.execute('SELECT COUNT(*) FROM analytics_snapshots').fetchone()[0]
+        with closing(sqlite3.connect(self.db)) as d, d:return d.execute('SELECT COUNT(*) FROM analytics_snapshots').fetchone()[0]
 
     def test_confirmed_loss_pauses_and_cleans_cache(self):
         self.verify(GrantUnavailable())

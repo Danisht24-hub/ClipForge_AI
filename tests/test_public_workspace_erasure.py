@@ -1,6 +1,7 @@
 """Disposable offline fixtures. No real account or Google network calls."""
 import json
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from pathlib import Path
@@ -113,7 +114,7 @@ class ErasureTests(unittest.TestCase):
         cfg=cl.read_config(self.config)
         db=self.root/Path(cfg['publishing']['database_path'])
         PublishingQueue(db);UploadRecoveryManager(db)
-        with sqlite3.connect(db) as con:
+        with closing(sqlite3.connect(db)) as con, con:
             con.execute("CREATE TABLE IF NOT EXISTS analytics_snapshots(id INTEGER PRIMARY KEY,queue_id INTEGER,observed_at TEXT)")
             con.execute("INSERT INTO analytics_snapshots VALUES (1,1,'fixture')")
         artifacts=('data/channel_identity/alpha.json','logs/worker.log',
@@ -158,7 +159,7 @@ class ErasureTests(unittest.TestCase):
         cfg=cl.read_config(self.config)
         proc=self.root/Path(cfg['processing']['database_path'])
         proc.parent.mkdir(parents=True,exist_ok=True)
-        with sqlite3.connect(proc) as db:
+        with closing(sqlite3.connect(proc)) as db, db:
             db.execute('CREATE TABLE processing_jobs(id INTEGER PRIMARY KEY,status TEXT)')
             db.execute("INSERT INTO processing_jobs VALUES(1,'running')")
         send=Mock(return_value=True)

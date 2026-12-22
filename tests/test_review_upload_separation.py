@@ -76,6 +76,7 @@ def main():
             print('SKIP worker control flow: missing',exc.name)
         else:
             worker=PublishingWorker.__new__(PublishingWorker); worker.config=c
+            worker._config_root=root
             worker.publishing_config=c['publishing']; worker.youtube_config=c['youtube']
             worker.queue=pub; worker.recovery=recovery; worker.logger=Mock()
             worker.application_lock=Mock(); worker.application_lock.acquire.return_value=True

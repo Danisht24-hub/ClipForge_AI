@@ -2,6 +2,7 @@
 import os
 import tempfile
 import sqlite3
+from contextlib import closing
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -77,13 +78,13 @@ class Flow(unittest.TestCase):
         source=self.cfg['source_monitor']
         source.update(enabled=True,sources_file='sources.yaml',database_path='registry.db')
         Path('sources.yaml').write_text(yaml.safe_dump({'version':1,'sources':[asdict(self.source)]}))
-        with sqlite3.connect('registry.db') as con:
+        with closing(sqlite3.connect('registry.db')) as con, con:
             con.execute('CREATE TABLE source_retry_states(source_id TEXT,consecutive_failures INTEGER,last_error TEXT,next_retry_at TEXT)')
             con.execute("INSERT INTO source_retry_states VALUES ('fixture',2,'Login required: secret-url','2026-12-18T12:30:00+00:00')")
         warnings=source_retry_warnings(self.cfg)
         self.assertIn('authentication required',warnings[0])
         self.assertNotIn('secret-url',warnings[0])
-        with sqlite3.connect('registry.db') as con:
+        with closing(sqlite3.connect('registry.db')) as con, con:
             con.execute('UPDATE source_retry_states SET consecutive_failures=0')
         self.assertEqual(source_retry_warnings(self.cfg),[])
         logdir=Path('logs/orchestrator'); logdir.mkdir(parents=True)
