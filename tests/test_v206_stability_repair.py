@@ -1937,6 +1937,77 @@ class V206FinalAuditTests(unittest.TestCase):
         self.assertLessEqual(len(",".join(body["snippet"]["tags"])), 450)
         self.assertEqual(body["snippet"]["defaultAudioLanguage"], "en")
 
+    def test_sec12_meme_cutaway_selection_and_ffmpeg_render(self):
+        from pipeline.meme_library import discover_memes, select_memes
+        from pipeline.creative_editor import finish, probe_duration
+        from pipeline.intelligent_editing import sample_quality, audio_quality
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            memes_dir = root / "data" / "memes_user"
+            memes_dir.mkdir(parents=True)
+
+            # Build 2 synthetic local meme clips (1 standard roast, 1 greenscreen laugh) + 1 skipped explicit
+            m_roast = memes_dir / "41. Boom Roasted.mp4"
+            m_gs = memes_dir / "10. African boy Crying then Laughing Green Screen.mp4"
+            m_explicit = memes_dir / "13. Explicit Sample.mp4"
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "smptebars=size=320x180:rate=5:duration=2.0",
+                 "-f", "lavfi", "-i", "sine=frequency=500:sample_rate=44100:duration=2.0",
+                 "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", str(m_roast)],
+                check=True,
+            )
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "color=c=#00D400:size=320x180:rate=5:duration=2.0",
+                 "-f", "lavfi", "-i", "sine=frequency=650:sample_rate=44100:duration=2.0",
+                 "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", str(m_gs)],
+                check=True,
+            )
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "smptebars=size=320x180:rate=5:duration=2.0",
+                 "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(m_explicit)],
+                check=True,
+            )
+            (memes_dir / "15. Bad Fuck Meme.mp4").write_bytes(m_explicit.read_bytes())
+
+            cfg = {
+                "_root": str(root),
+                "publishing": {"channel_id": "default"},
+                "editing_v12": {"memes_enabled": True, "meme_volume": 0.42},
+                "video": {"width": 180, "height": 320, "fps": 5, "encoder": "libx264", "cpu_preset": "ultrafast", "cpu_crf": 20},
+            }
+            pool = discover_memes(cfg)
+            names = {p["name"] for p in pool}
+            self.assertIn("41. Boom Roasted.mp4", names)
+            self.assertIn("10. African boy Crying then Laughing Green Screen.mp4", names)
+            self.assertNotIn("15. Bad Fuck Meme.mp4", names)
+
+            tr = {
+                "segments": [
+                    {"start": 4.0, "end": 7.5, "text": "Bro he just got totally roasted!"},
+                    {"start": 13.0, "end": 16.0, "text": "That hilarious moment made everyone laugh!"},
+                ]
+            }
+            cues = select_memes(cfg, {"start": 0.0, "end": 18.0, "transcript": "roasted laugh"}, tr, 18.0)
+            self.assertEqual(len(cues), 2)
+            self.assertEqual(cues[0]["name"], "41. Boom Roasted.mp4")
+            self.assertEqual(cues[1]["name"], "10. African boy Crying then Laughing Green Screen.mp4")
+            self.assertTrue(cues[1]["greenscreen"])
+
+            base = root / "base.mp4"
+            out = root / "out_memes.mp4"
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "smptebars=size=180x320:rate=5:duration=18",
+                 "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=18",
+                 "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", str(base)],
+                check=True,
+            )
+            finish(base, out, {"memes": cues}, cfg["video"])
+            dur = probe_duration(out)
+            self.assertAlmostEqual(dur, 18.0, delta=0.25)
+            self.assertTrue(sample_quality(out, 0, dur, layout="blurred_background")["pass"])
+            self.assertTrue(audio_quality(out)["pass"])
+
 
 if __name__ == '__main__':
     loader = unittest.defaultTestLoader

@@ -410,19 +410,28 @@ def render(config,video_path,transcript,highlight,output_directory):
         sfx_cues=select_cues(c,highlight,transcript,result.get('duration',highlight['end']-highlight['start']))
     except Exception:
         sfx_cues=[]
+    meme_cues=[]
+    try:
+        from pipeline.meme_library import select_memes
+        meme_cues=select_memes(c,highlight,transcript,result.get('duration',highlight['end']-highlight['start']))
+    except Exception:
+        meme_cues=[]
     sfx_meta={'applied':False,'count':0}
-    if audio.get('pass') and (track or sfx_cues):
+    meme_meta={'applied':False,'count':0}
+    if audio.get('pass') and (track or sfx_cues or meme_cues):
         from pipeline.creative_editor import finish
         path=Path(result['video']); temp=path.with_name(path.stem+'.music.tmp.mp4')
         try:
             gain=float(gain) if track else 0.0
             if track and (not Path(track).is_file() or not 0<=gain<=.3): raise ValueError('Invalid music asset or gain')
-            if (track and gain>0) or sfx_cues:
+            if (track and gain>0) or sfx_cues or meme_cues:
                 mix_cfg={}
                 if track and gain>0:
                     mix_cfg['music']=str(track); mix_cfg['music_volume']=gain
                 if sfx_cues:
                     mix_cfg['sfx']=sfx_cues
+                if meme_cues:
+                    mix_cfg['memes']=meme_cues
                 finish(path,temp,mix_cfg,c['video'])
                 temp.replace(path)
                 if track and gain>0:
@@ -430,6 +439,8 @@ def render(config,video_path,transcript,highlight,output_directory):
                     if provenance: music['provenance']=provenance
                 if sfx_cues:
                     sfx_meta={'applied':True,'count':len(sfx_cues)}
+                if meme_cues:
+                    meme_meta={'applied':True,'count':len(meme_cues),'items':[m['name'] for m in meme_cues]}
         except Exception:
             if track: decision['review_reasons'].append('background music rendering failed')
         finally: temp.unlink(missing_ok=True)
@@ -458,7 +469,7 @@ def render(config,video_path,transcript,highlight,output_directory):
             decision['review_reasons'].append('configured outro rendering failed')
         finally: temp.unlink(missing_ok=True)
     if opts.get('require_manual_review') is True: decision['review_reasons'].append('manual review configured')
-    evidence=dict(version=EVIDENCE_VERSION,channel=c.get('publishing',{}).get('channel_id','default'),source_url=source.get('url'),sha256=digest(result['video']),decision=decision,output_visual=output_visual,output_audio=audio,music=music,sfx=sfx_meta,branding=branding,actual_layout=canonical,rendered_layout=result['layout'],passed=not decision['review_reasons'])
+    evidence=dict(version=EVIDENCE_VERSION,channel=c.get('publishing',{}).get('channel_id','default'),source_url=source.get('url'),sha256=digest(result['video']),decision=decision,output_visual=output_visual,output_audio=audio,music=music,sfx=sfx_meta,memes=meme_meta,branding=branding,actual_layout=canonical,rendered_layout=result['layout'],passed=not decision['review_reasons'])
     path=evidence_path(result['video']); tmp=path.with_suffix('.tmp'); tmp.write_text(json.dumps(evidence,indent=2),encoding='utf-8'); tmp.replace(path)
     result['editing_evidence']=evidence; return result
 

@@ -101,6 +101,15 @@ def finish(path,out,settings,video):
         at = float(item.get('at', 0.0)); vol = float(item.get('volume', 0.22))
         if p.is_file() and 0.0 <= at < max(0.0, dur - 0.1) and 0.0 < vol <= 0.5:
             sfx_list.append((str(p), at, vol))
+    raw_memes = settings.get('memes') or []
+    meme_list = []
+    for item in raw_memes[:2]:
+        if not isinstance(item, dict) or not item.get('path'): continue
+        p = Path(item['path'])
+        at = float(item.get('at', 0.0)); mdur = float(item.get('duration', 1.8)); trim_s = float(item.get('trim_start', 0.0))
+        vol = float(item.get('volume', 0.42)); gs = bool(item.get('greenscreen', False))
+        if p.is_file() and 0.0 <= at < max(0.0, dur - 0.8) and 0.8 <= mdur <= 3.5 and trim_s >= 0.0:
+            meme_list.append((str(p), at, trim_s, min(mdur, max(0.8, dur - at - 0.2)), vol, gs, has_audio(p)))
     cmd=['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y','-i',str(path)]; filters=[]; n=1
     if music: cmd+=['-stream_loop','-1','-i',str(music)]; mi=n; n+=1
     if outro: cmd+=['-i',str(outro)]; oi=n; od=probe_duration(outro)
@@ -108,6 +117,10 @@ def finish(path,out,settings,video):
     sfx_inputs = []
     for sp, at, vol in sfx_list:
         cmd += ['-i', sp]; sfx_inputs.append((n, at, vol)); n += 1
+    meme_inputs = []
+    for mp, at, trim_s, mdur, vol, gs, m_has_a in meme_list:
+        cmd += ['-ss', f'{trim_s:.2f}', '-t', f'{mdur:.2f}', '-i', mp]
+        meme_inputs.append((n, at, mdur, vol, gs, m_has_a)); n += 1
     def audio(i,d,label,source):
         prefix=f'[{i}:a]' if has_audio(source) else 'anullsrc=r=48000:cl=stereo,'
         voice_polish = (
@@ -125,20 +138,54 @@ def finish(path,out,settings,video):
             f'atrim=duration=1.5,adelay={ms}|{ms},apad,atrim=duration={dur},asetpts=PTS-STARTPTS[{lbl}]'
         )
         sfx_labels.append(f'[{lbl}]')
+    meme_audio_labels = []
+    for idx, (mei, at, mdur, vol, _gs, m_has_a) in enumerate(meme_inputs):
+        if not m_has_a or vol <= 0.0:
+            continue
+        ms = max(0, int(round(at * 1000)))
+        lbl = f'ma{idx}'
+        filters.append(
+            f'[{mei}:a]aresample=48000,aformat=channel_layouts=stereo,volume={vol},'
+            f'afade=t=in:d=0.05,afade=t=out:st={max(0,mdur-0.12):.2f}:d=0.12,'
+            f'atrim=duration={mdur:.2f},adelay={ms}|{ms},apad,atrim=duration={dur},asetpts=PTS-STARTPTS[{lbl}]'
+        )
+        meme_audio_labels.append(f'[{lbl}]')
+    extra_audio = sfx_labels + meme_audio_labels
     if music:
         filters.append(f'[{mi}:a]aresample=48000,aformat=channel_layouts=stereo,volume={gain},atrim=duration={dur},afade=t=in:d=0.5,afade=t=out:st={max(0,dur-.7)}:d=0.7,asetpts=PTS-STARTPTS[music]')
         filters.extend(['[speech]asplit=2[voice][key]','[music][key]sidechaincompress=threshold=0.025:ratio=6:attack=20:release=300[ducked]'])
-        inputs_mix = '[voice][ducked]' + ''.join(sfx_labels)
-        filters.append(f'{inputs_mix}amix=inputs={2 + len(sfx_labels)}:duration=first:normalize=0,alimiter=limit=0.95[mixed]')
+        inputs_mix = '[voice][ducked]' + ''.join(extra_audio)
+        filters.append(f'{inputs_mix}amix=inputs={2 + len(extra_audio)}:duration=first:normalize=0,alimiter=limit=0.95[mixed]')
         a='mixed'
-    elif sfx_labels:
-        inputs_mix = '[speech]' + ''.join(sfx_labels)
-        filters.append(f'{inputs_mix}amix=inputs={1 + len(sfx_labels)}:duration=first:normalize=0,alimiter=limit=0.95[mixed]')
+    elif extra_audio:
+        inputs_mix = '[speech]' + ''.join(extra_audio)
+        filters.append(f'{inputs_mix}amix=inputs={1 + len(extra_audio)}:duration=first:normalize=0,alimiter=limit=0.95[mixed]')
         a='mixed'
+    v_cur = '0:v'
+    if meme_inputs:
+        card_w = max(120, int(w * 0.68) // 2 * 2)
+        card_h = max(80, int(card_w * 9 / 16) // 2 * 2)
+        card_y = max(40, int(h * 0.125))
+        for idx, (mei, at, mdur, _vol, gs, _has_a) in enumerate(meme_inputs):
+            mv_lbl = f'mv{idx}'
+            nxt_v = f'vm{idx}'
+            key_fx = ',chromakey=0x00D400:0.22:0.12' if gs else ''
+            filters.append(
+                f'[{mei}:v]fps={fps},scale={card_w}:{card_h}:force_original_aspect_ratio=decrease:force_divisible_by=2,'
+                f'pad={card_w}:{card_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=rgba{key_fx},'
+                f'setpts=PTS-STARTPTS+{at:.2f}/TB[{mv_lbl}]'
+            )
+            filters.append(
+                f"[{v_cur}][{mv_lbl}]overlay=(W-w)/2:{card_y}:eof_action=pass:enable='between(t,{at:.2f},{at+mdur:.2f})'[{nxt_v}]"
+            )
+            v_cur = nxt_v
     if outro:
         def normalize(i,label): filters.append(f'[{i}:v]fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,setpts=PTS-STARTPTS[{label}]')
-        normalize(0,'v0'); normalize(oi,'v1'); audio(oi,od,'a1',outro)
+        normalize(v_cur if v_cur != '0:v' else 0,'v0'); normalize(oi,'v1'); audio(oi,od,'a1',outro)
         filters.append(f'[v0][{a}][v1][a1]concat=n=2:v=1:a=1[v][a]'); maps=['-map','[v]','-map','[a]']; enc=['-c:v','libx264','-preset','fast','-crf','20']
+    elif v_cur != '0:v':
+        filters.append(f'[{v_cur}]format=yuv420p[vout]')
+        maps=['-map','[vout]','-map',f'[{a}]']; enc=['-c:v','libx264','-preset',str(video.get('cpu_preset','fast')),'-crf',str(video.get('cpu_crf',20))]
     else: maps=['-map','0:v:0','-map',f'[{a}]']; enc=['-c:v','copy']
     base_tail=['-filter_complex_threads','2','-filter_complex',';'.join(filters)]+maps
     out_tail=['-c:a','aac','-b:a','192k','-movflags','+faststart',str(out)]
@@ -146,7 +193,7 @@ def finish(path,out,settings,video):
     from pipeline.video_editor import _REAL_UNAVAILABLE_ENCODERS
     timeout = ffmpeg_timeout(duration_seconds=dur + (od if outro else 0), factor=12.0, overhead=600, min_seconds=900, max_seconds=7200)
     real_sub = getattr(subprocess.run, '__module__', '') == 'subprocess'
-    if outro and video.get('encoder')=='h264_nvenc' and not (real_sub and 'h264_nvenc' in _REAL_UNAVAILABLE_ENCODERS):
+    if (outro or meme_inputs) and video.get('encoder')=='h264_nvenc' and not (real_sub and 'h264_nvenc' in _REAL_UNAVAILABLE_ENCODERS):
         try:
             nvenc=['-c:v','h264_nvenc','-preset',str(video.get('gpu_preset','p4')),'-cq',str(video.get('gpu_cq',21))]
             subprocess.run(cmd+base_tail+nvenc+out_tail,check=True,timeout=timeout)
