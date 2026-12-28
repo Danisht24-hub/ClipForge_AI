@@ -180,7 +180,7 @@ class HighlightDetector:
         )
 
         adjusted_start = max(
-            0, adjusted_start - 0.25
+            0, adjusted_start - 0.06
         )
 
         adjusted_end = min(
@@ -315,6 +315,15 @@ class HighlightDetector:
             for name, weight
             in self.weights.items()
         ) / total_weight
+
+        # Avoid closing outro chatter beating real highlights, and favor crisp 26-44s pacing.
+        lower_text = text.lower()
+        if any(p in lower_text for p in ("thank you for watching", "thanks for watching", "like and subscribe", "till the end", "see you in the next", "hit the bell")):
+            final_score = max(0.0, final_score - 0.25)
+        if 26.0 <= duration <= 44.0:
+            final_score = min(1.0, final_score + 0.03)
+        elif duration > 48.0:
+            final_score = max(0.0, final_score - 0.04)
 
         return {
             "start": round(float(start), 3),

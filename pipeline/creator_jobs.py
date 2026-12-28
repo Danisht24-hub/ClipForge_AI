@@ -52,9 +52,11 @@ class CreatorJobs:
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',profile): raise ValueError('Invalid channel profile')
         self.base=self.root/'data'/'creator_jobs'/profile; self.assets=self.root/'data'/'creator_assets'/profile
         self.base.mkdir(parents=True,exist_ok=True)
-        for name in ('music','outros','brands'): (self.assets/name).mkdir(parents=True,exist_ok=True)
+        for name in ('music','outros','brands','sfx'): (self.assets/name).mkdir(parents=True,exist_ok=True)
         from pipeline.music_library import seed
         seed(self.root, self.assets/'music')
+        from pipeline.sfx_library import seed as seed_sfx
+        seed_sfx(self.root, self.assets/'sfx')
         self.clips=local_path(self.root,self.config.get('pipeline',{}).get('paths',{}).get('clips','output/clips'))/'creator'
         self.lock=self.root/'data'/'creator_jobs'/'creator.lock'; self.processes={}; self.submit_lock=threading.RLock()
     def job(self,jid):

@@ -12,13 +12,17 @@ def main():
     now=datetime(2026,12,4,0,0,tzinfo=timezone.utc)
     config={'publishing':{'max_uploads_per_day':1,'upload_interval_hours':4},'lifecycle':{'backlog_days':7}}
     assert scheduled_upload_limits(config)==(1,240)
+    config['lifecycle'].update(scheduled_uploads_per_day=24,scheduled_upload_interval_minutes=5)
+    assert scheduled_upload_limits(config)==(24,5)
+    assert upload_budget([now-timedelta(hours=i) for i in range(1,24)],24,5,now)[0] is True
+    assert upload_budget([now-timedelta(hours=1)+timedelta(minutes=i) for i in range(24)],24,5,now)[0] is False
     config['lifecycle'].update(scheduled_uploads_per_day=10,scheduled_upload_interval_minutes=5)
     assert scheduled_upload_limits(config)==(10,5)
     assert upload_budget([now-timedelta(minutes=4)],10,5,now)[0] is False
     assert upload_budget([now-timedelta(minutes=5)],10,5,now)[0] is True
     assert upload_budget([now-timedelta(hours=i+1) for i in range(10)],10,5,now)[0] is False
     assert upload_budget([now-timedelta(hours=25)],10,5,now)[0] is True
-    for key,value in [('scheduled_uploads_per_day',0),('scheduled_uploads_per_day',1.5),('scheduled_upload_interval_minutes',float('nan'))]:
+    for key,value in [('scheduled_uploads_per_day',0),('scheduled_uploads_per_day',25),('scheduled_uploads_per_day',1.5),('scheduled_upload_interval_minutes',float('nan'))]:
         invalid=dict(config,lifecycle=dict(config['lifecycle'],**{key:value}))
         try: scheduled_upload_limits(invalid)
         except ValueError: pass

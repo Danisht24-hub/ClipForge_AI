@@ -13,6 +13,34 @@ from pipeline.youtube_auth import YouTubeAuth
 from pipeline.oauth_errors import AuthFailure
 
 
+def _extract_api_error_info(content):
+    """Extract a short, sanitized Google API error reason/message without secrets."""
+    import json
+    import re
+    try:
+        if isinstance(content, (bytes, bytearray)):
+            text = content.decode("utf-8", "replace")
+        elif isinstance(content, str):
+            text = content
+        else:
+            return None, None
+        data = json.loads(text)
+        err = data.get("error") if isinstance(data, dict) else None
+        if not isinstance(err, dict):
+            return None, None
+        errors = err.get("errors") if isinstance(err.get("errors"), list) else []
+        reason = None
+        for item in errors:
+            if isinstance(item, dict) and isinstance(item.get("reason"), str) and item["reason"].strip():
+                reason = re.sub(r"[^A-Za-z0-9_.-]", "", item["reason"].strip())[:64]
+                break
+        raw_msg = err.get("message") if isinstance(err.get("message"), str) else ""
+        msg = re.sub(r"\s+", " ", raw_msg).strip()[:160] if raw_msg else None
+        return reason, msg
+    except Exception:
+        return None, None
+
+
 class UploadPrestartError(RuntimeError):
     """Error raised strictly before any upload data could reach or create a remote video."""
 
@@ -22,9 +50,10 @@ class UploadPrestartError(RuntimeError):
 class UploadSessionRejectedError(UploadPrestartError):
     """Resumable upload initiation returned an explicit 4xx client rejection."""
 
-    def __init__(self, status, message="Could not establish resumable upload session."):
+    def __init__(self, status, message="Could not establish resumable upload session.", reason=None):
         super().__init__(message)
         self.status = int(status)
+        self.reason = reason
 
 
 class UploadRateLimitError(UploadPrestartError):
@@ -419,7 +448,17 @@ class YouTubeUploader:
                 retry_after = int(raw_retry) if isinstance(raw_retry, str) and raw_retry.strip().isdigit() else None
                 raise UploadRateLimitError(429, retry_after=retry_after)
             if 400 <= status < 500 and status != 408:
-                raise UploadSessionRejectedError(status, f"Upload session initiation rejected (HTTP {status}).")
+                reason, detail = _extract_api_error_info(_content)
+                parts = [f"HTTP {status}"]
+                if reason:
+                    parts.append(reason)
+                if detail:
+                    parts.append(detail)
+                raise UploadSessionRejectedError(
+                    status,
+                    f"Upload session initiation rejected ({': '.join(parts)}).",
+                    reason=reason,
+                )
             if status != 200:
                 # Temporary server / gateway / unexpected status (408, 500, 502, 503, 504, 3xx, 2xx!=200):
                 # upstream could have processed the request despite error status; reconcile safely.

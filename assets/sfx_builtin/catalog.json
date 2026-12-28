@@ -1,0 +1,38 @@
+[
+  {
+    "file": "cf_sfx_whoosh.wav",
+    "title": "Airy Whoosh",
+    "role": "hook",
+    "duration": 0.42,
+    "sha256": "47a8fa4ee89ba576128c4aaaaf24b47af11179ac82c57a194537fc6c920d72db",
+    "origin": "Original procedural synthesis; no external recordings or samples",
+    "permission": "May use, edit and publish in your videos, including monetized videos; no attribution required for this bundled audio"
+  },
+  {
+    "file": "cf_sfx_pop.wav",
+    "title": "Clean Pop",
+    "role": "accent",
+    "duration": 0.14,
+    "sha256": "e08a9d214f3c95b0e6c0b599881901e4b7e961d2f1f9f8f419f7ffc2c8327bda",
+    "origin": "Original procedural synthesis; no external recordings or samples",
+    "permission": "May use, edit and publish in your videos, including monetized videos; no attribution required for this bundled audio"
+  },
+  {
+    "file": "cf_sfx_impact.wav",
+    "title": "Sub Punch",
+    "role": "impact",
+    "duration": 0.5,
+    "sha256": "5c0908a19db13b0f1407d703b582bd909a4ca3b4eee2fa54ff48ba5cfba42e57",
+    "origin": "Original procedural synthesis; no external recordings or samples",
+    "permission": "May use, edit and publish in your videos, including monetized videos; no attribution required for this bundled audio"
+  },
+  {
+    "file": "cf_sfx_shimmer.wav",
+    "title": "Reveal Chime",
+    "role": "payoff",
+    "duration": 0.4,
+    "sha256": "1bff85546fc105f2871e002a4102e4afbf1ed2c7957334be6e8d182e88c4e836",
+    "origin": "Original procedural synthesis; no external recordings or samples",
+    "permission": "May use, edit and publish in your videos, including monetized videos; no attribution required for this bundled audio"
+  }
+]

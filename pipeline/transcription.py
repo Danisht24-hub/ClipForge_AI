@@ -17,9 +17,19 @@ class Transcriber:
     not an in-memory WhisperModel instance across subprocess boundaries.
     """
 
+    ALLOWED_LANGUAGES = ("en", "hi")
     CHUNK_SECONDS = 300
     CHUNK_OVERLAP_SECONDS = 2
     SAMPLE_RATE = 16000
+
+    @classmethod
+    def normalize_language(cls, language):
+        raw = str("en" if language is None else language).strip().lower()
+        if raw in ("en", "english"):
+            return "en"
+        if raw in ("hi", "hindi"):
+            return "hi"
+        raise ValueError("Language must be English (en) or Hindi (hi) only.")
 
     def __init__(
         self,
@@ -29,7 +39,7 @@ class Transcriber:
         language="en"
     ):
 
-        self.language = None if language == "auto" else language
+        self.language = self.normalize_language(language)
 
         print(f"[INFO] Loading Whisper model: {model_size}")
 
@@ -106,8 +116,12 @@ class Transcriber:
             if duration is None:
                 duration = info.duration
                 result["duration"] = duration
+            detected = getattr(info, "language", None)
             if reported_language is None or not chunked:
-                reported_language = info.language
+                if self.language is None and detected in self.ALLOWED_LANGUAGES:
+                    reported_language = detected
+                else:
+                    reported_language = self.language or "en"
                 result["language"] = reported_language
             end_limit = offset + len(audio) / self.SAMPLE_RATE if chunked else None
 
@@ -179,7 +193,7 @@ class Transcriber:
             if chunked:
                 prev_boundary = end_limit
                 if self.language is None and language is None and had_speech:
-                    language = info.language
+                    language = info.language if info.language in self.ALLOWED_LANGUAGES else "en"
                     result["language"] = language
                 progress = min(99, int(100 * end_limit / max(.001, duration)))
                 if progress > last_progress:

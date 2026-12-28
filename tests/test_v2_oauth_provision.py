@@ -82,4 +82,88 @@ class Provision(unittest.TestCase):
             self.assertFalse(self.app.oauth_running);self.assertEqual(self.app.oauth_state,'mismatch')
             self.assertTrue(remote.call_args.args[1]['_force_consent'])
 
+    def test_real_check_remote_saves_without_token_busy_and_avoids_schedule_deadlock(self):
+        import time
+        from pipeline.token_store import acquire_token_lock, read_token
+        from pipeline.youtube_schedule_status import ScheduleSnapshot
+        import pipeline.youtube_auth as ya
+        self.app.config['privacy_consent'] = True
+        self.app.config['privacy_consent_required'] = False
+        self.app.config_path.write_text('privacy_consent: true\nprivacy_consent_required: false\nyoutube: {}\n', encoding='utf-8')
+        self.app.original = self.app.config_path.read_bytes()
+
+        class FakeCred:
+            def __init__(self, tok='fresh-tok', rtok='fresh-rtok', valid=True):
+                self.token = tok
+                self.refresh_token = rtok
+                self.valid = valid
+            def to_json(self):
+                return json.dumps({'token': self.token, 'refresh_token': self.refresh_token, 'client_id': client()['installed']['client_id']})
+            def refresh(self, _req):
+                self.token = 'refreshed-tok'
+                self.valid = True
+
+        # 1) Interactive connect must not self-deadlock on real YouTubeAuth.save_credentials -> token_busy
+        api = Mock()
+        with patch.object(ya.InstalledAppFlow, 'from_client_secrets_file') as flow, \
+             patch.object(ya, 'build', return_value=api), \
+             patch.object(ya.YouTubeAuth, 'get_channel_info', return_value={'channel_id': self.yt['expected_channel_id'], 'title': 'Real Flow'}):
+            flow.return_value.run_local_server.return_value = FakeCred()
+            info = check_remote(self.app, self.yt, interactive=True)
+        self.assertEqual(info['channel_id'], self.yt['expected_channel_id'])
+        self.assertEqual(read_token(self.token)['refresh_token'], 'fresh-rtok')
+
+        # 2) Same-thread re-entry works, while another thread is still excluded until release
+        other_errors = []
+        entered = threading.Event()
+        with acquire_token_lock(self.token):
+            with acquire_token_lock(self.token):
+                def contender():
+                    try:
+                        with acquire_token_lock(self.token, nonblocking=False, timeout=0.15):
+                            entered.set()
+                    except AuthFailure as exc:
+                        other_errors.append(exc.state)
+                t = threading.Thread(target=contender)
+                t.start(); t.join(timeout=2)
+        self.assertFalse(entered.is_set())
+        self.assertEqual(other_errors, ['token_busy'])
+
+        # 3) Concurrent AB-BA race: check_remote holds control_lock waiting for token_lock while
+        # remote_scan holds token_lock and calls before_save=still_allowed -> zero deadlock, zero token_busy!
+        snap = ScheduleSnapshot()
+        in_scan_lock = threading.Event()
+        control_acquired = threading.Event()
+        scan_outcome = []
+
+        def fake_scan(root, yt, *, before_save=None):
+            with acquire_token_lock(self.token):
+                in_scan_lock.set()
+                control_acquired.wait(timeout=2)
+                ok = before_save()
+                scan_outcome.append(ok)
+                if not ok:
+                    raise AuthFailure('changed')
+            return {'rows': [], 'attention': [], 'count': 0}
+
+        t0 = time.monotonic()
+        with patch('pipeline.youtube_schedule_status.remote_scan', fake_scan):
+            snap.poll(self.app, force=True)
+            self.assertTrue(in_scan_lock.wait(timeout=2))
+            with self.app.control_lock:
+                control_acquired.set()
+                with acquire_token_lock(self.token, timeout=2.0):
+                    pass
+            for _ in range(200):
+                with snap.lock:
+                    if not snap.busy:
+                        break
+                time.sleep(0.01)
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 2.0)
+        self.assertEqual(scan_outcome, [False])
+        with snap.lock:
+            self.assertFalse(snap.busy)
+            self.assertIsNone(snap.result)
+
 if __name__=='__main__':unittest.main(verbosity=2)

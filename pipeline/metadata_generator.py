@@ -98,10 +98,16 @@ class MetadataGenerator:
                     score += 2
 
                 if "!" in sentence:
-                    score += 1
+                    score += 1.5
 
                 if re.search(r"\b\d+\b", sentence):
                     score += 2
+
+                if re.search(r"\b(never|secret|crazy|insane|truth|mistake|why|how|shocked|reacted|won|lost|million|first|best|worst)\b", sentence, re.I):
+                    score += 1.5
+
+                if re.match(r"^(so|and|but|because|well|like|there was|it was|you know)\b", sentence.strip(), re.I):
+                    score -= 1.5
 
                 score += min(
                     len(set(sentence.lower().split())),
@@ -115,7 +121,7 @@ class MetadataGenerator:
                 key=sentence_score
             )
 
-        title = title.strip(" .,;")
+        title = re.sub(r"^(so|and|well|like),?\s+", "", title.strip(" .,;"), flags=re.I)
 
         if not title:
             title = "Video Highlight"

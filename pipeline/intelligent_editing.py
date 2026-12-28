@@ -277,7 +277,9 @@ def contextual_title(title, text, category, credit=None, limit=90):
     for sentence in sentences:
         sentence=re.sub(r'\s+',' ',sentence).strip()
         words=re.findall(r'\b[\w\']+\b',sentence)
-        if 4<=len(words)<=10 and 18<=len(sentence)<=55 and sentence[-1]!='?' and not re.match(r'^(yeah|okay|ok|uh|um|well|bro|like|and|but|so|i mean)\b',sentence,re.I):
+        if re.search(r'\b(thank(s| you) for watching|till the end|like and subscribe|subscribe to|hit the bell|see you in the next)\b',sentence,re.I):
+            continue
+        if 4<=len(words)<=10 and 18<=len(sentence)<=55 and sentence[-1]!='?' and not re.match(r'^(yeah|okay|ok|uh|um|well|bro|like|and|but|so|i mean|alright|now)\b',sentence,re.I):
             candidates.append(sentence.rstrip('.!'))
     if category=='podcast':
         source=re.sub(r'\s*\|\s*FO\d+.*$', '',source,flags=re.I).strip()
@@ -295,11 +297,16 @@ def contextual_title(title, text, category, credit=None, limit=90):
         return (topic[:limit-1].rsplit(' ',1)[0] or topic[:limit-1])+'…'
     if candidates:
         phrase=max(candidates,key=lambda x:len(set(re.findall(r'\b\w{4,}\b',x.lower()))))
-        # A short verbatim excerpt, not a fabricated event; require space for context.
+        max_phrase=max(12,limit-28)
+        if len(phrase)+2>max_phrase:
+            phrase=(phrase[:max(1,max_phrase-3)].rsplit(' ',1)[0] or phrase[:max(1,max_phrase-3)])+'…'
         if len(phrase)+16<limit: label='“'+phrase+'”'
-    room=limit-len(label)-3
+    room=max(8,limit-len(label)-3)
     if len(source)>room: source=source[:max(1,room-1)].rsplit(' ',1)[0] or source[:max(1,room-1)]; source+='…'
-    return f'{source} | {label}'[:limit]
+    out=f'{source} | {label}'
+    if len(out)>limit:
+        out=out[:max(1,limit-1)].rsplit(' ',1)[0]+'…'
+    return out
 
 
 def digest(path):
@@ -369,7 +376,7 @@ def render(config,video_path,transcript,highlight,output_directory):
     for k in ('outro','brand','music'): s.pop(k,None)
     c['creator_job']=s; c.setdefault('layout',{})['mode']=decision['layout']
     c['layout']['adaptive_caption_position']=True
-    c['subtitles'].update(position_y=1380,position_x=540,font_size=min(76,int(c['subtitles'].get('font_size',76))))
+    c['subtitles'].update(position_y=1380,position_x=540,font_size=min(92,max(84,int(c['subtitles'].get('font_size',84)))))
     asset=opts.get('watermark')
     if asset:
         try:
@@ -394,19 +401,34 @@ def render(config,video_path,transcript,highlight,output_directory):
     audio=audio_quality(result['video'])
     if not audio.get('pass'): decision['review_reasons'].append('rendered audio mostly silent or unreadable')
     music={'applied':False}
-    if track and audio.get('pass'):
+    sfx_cues=[]
+    try:
+        from pipeline.sfx_library import select_cues
+        sfx_cues=select_cues(c,highlight,transcript,result.get('duration',highlight['end']-highlight['start']))
+    except Exception:
+        sfx_cues=[]
+    sfx_meta={'applied':False,'count':0}
+    if audio.get('pass') and (track or sfx_cues):
         from pipeline.creative_editor import finish
         path=Path(result['video']); temp=path.with_name(path.stem+'.music.tmp.mp4')
         try:
-            gain=float(gain)
-            if not Path(track).is_file() or not 0<=gain<=.3: raise ValueError('Invalid music asset or gain')
-            if gain>0:
-                finish(path,temp,{'music':str(track),'music_volume':gain},c['video'])
+            gain=float(gain) if track else 0.0
+            if track and (not Path(track).is_file() or not 0<=gain<=.3): raise ValueError('Invalid music asset or gain')
+            if (track and gain>0) or sfx_cues:
+                mix_cfg={}
+                if track and gain>0:
+                    mix_cfg['music']=str(track); mix_cfg['music_volume']=gain
+                if sfx_cues:
+                    mix_cfg['sfx']=sfx_cues
+                finish(path,temp,mix_cfg,c['video'])
                 temp.replace(path)
-                music={'applied':True,'track':Path(track).name,'gain':gain,'ducking':True}
-                if provenance: music['provenance']=provenance
+                if track and gain>0:
+                    music={'applied':True,'track':Path(track).name,'gain':gain,'ducking':True}
+                    if provenance: music['provenance']=provenance
+                if sfx_cues:
+                    sfx_meta={'applied':True,'count':len(sfx_cues)}
         except Exception:
-            decision['review_reasons'].append('background music rendering failed')
+            if track: decision['review_reasons'].append('background music rendering failed')
         finally: temp.unlink(missing_ok=True)
     branding={'applied':False}
     if outro or brand:
@@ -433,7 +455,7 @@ def render(config,video_path,transcript,highlight,output_directory):
             decision['review_reasons'].append('configured outro rendering failed')
         finally: temp.unlink(missing_ok=True)
     if opts.get('require_manual_review') is True: decision['review_reasons'].append('manual review configured')
-    evidence=dict(version=EVIDENCE_VERSION,channel=c.get('publishing',{}).get('channel_id','default'),source_url=source.get('url'),sha256=digest(result['video']),decision=decision,output_visual=output_visual,output_audio=audio,music=music,branding=branding,actual_layout=canonical,rendered_layout=result['layout'],passed=not decision['review_reasons'])
+    evidence=dict(version=EVIDENCE_VERSION,channel=c.get('publishing',{}).get('channel_id','default'),source_url=source.get('url'),sha256=digest(result['video']),decision=decision,output_visual=output_visual,output_audio=audio,music=music,sfx=sfx_meta,branding=branding,actual_layout=canonical,rendered_layout=result['layout'],passed=not decision['review_reasons'])
     path=evidence_path(result['video']); tmp=path.with_suffix('.tmp'); tmp.write_text(json.dumps(evidence,indent=2),encoding='utf-8'); tmp.replace(path)
     result['editing_evidence']=evidence; return result
 

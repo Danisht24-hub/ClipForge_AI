@@ -541,6 +541,13 @@ class UploadRecoveryManager:
 
                 state = "failed"
 
+            release_slot = (
+                state == "failed"
+                and definitely_not_started
+                and not row["session_uri"]
+                and not row["youtube_video_id"]
+            )
+
             connection.execute(
                 """
                 UPDATE upload_recovery
@@ -551,6 +558,10 @@ class UploadRecoveryManager:
 
                     last_error = ?,
 
+                    publish_at = CASE WHEN ? THEN NULL ELSE publish_at END,
+
+                    schedule_confirmed = CASE WHEN ? THEN 0 ELSE schedule_confirmed END,
+
                     updated_at = ?
 
                 WHERE queue_id = ?
@@ -559,12 +570,56 @@ class UploadRecoveryManager:
                     state,
                     next_retry,
                     str(error),
+                    1 if release_slot else 0,
+                    1 if release_slot else 0,
                     self.now(),
                     queue_id
                 )
             )
 
         return state
+
+    def defer_prestart_limit(self, queue_id, reason):
+        """Undo a zero-side-effect pre-upload attempt when YouTube hits a remote upload/rate limit."""
+        now = self.now()
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT state, attempts, session_uri, youtube_video_id FROM upload_recovery WHERE queue_id = ?",
+                (queue_id,)
+            ).fetchone()
+            if (row is None or row["state"] != "uploading"
+                    or row["session_uri"] or row["youtube_video_id"]):
+                return False
+            if row["attempts"] <= 1:
+                connection.execute("DELETE FROM upload_recovery WHERE queue_id = ?", (queue_id,))
+            else:
+                connection.execute(
+                    """
+                    UPDATE upload_recovery
+                    SET state = 'retry_wait',
+                        attempts = attempts - 1,
+                        publish_at = NULL,
+                        schedule_confirmed = 0,
+                        next_retry_at = ?,
+                        last_error = ?,
+                        updated_at = ?
+                    WHERE queue_id = ?
+                    """,
+                    (now, str(reason)[:240], now, queue_id),
+                )
+            connection.execute(
+                """
+                UPDATE publishing_queue
+                SET status = 'approved',
+                    attempts = MAX(0, attempts - 1),
+                    error_message = NULL,
+                    updated_at = ?
+                WHERE id = ? AND status = 'uploading' AND youtube_video_id IS NULL
+                """,
+                (now, queue_id),
+            )
+            return True
 
     def require_reconciliation(
         self,

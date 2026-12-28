@@ -88,22 +88,49 @@ def has_audio(path):
     return bool(subprocess.check_output(['ffprobe','-v','error','-select_streams','a:0','-show_entries','stream=index','-of','csv=p=0',str(path)],text=True,timeout=30).strip())
 
 def finish(path,out,settings,video):
-    """Mix licensed music and append a supplied branded MP4; normalize streams."""
+    """Mix licensed music/SFX and append a supplied branded MP4; normalize streams."""
     w,h,fps=(int(video[k]) for k in ('width','height','fps')); dur=probe_duration(path)
     if not 0<dur<=600: raise ValueError('Invalid rendered duration')
     music,outro=settings.get('music'),settings.get('outro'); gain=float(settings.get('music_volume',.10))
     if not 0<=gain<=.3: raise ValueError('Music volume must be 0–30%')
+    raw_sfx = settings.get('sfx') or []
+    sfx_list = []
+    for item in raw_sfx[:6]:
+        if not isinstance(item, dict) or not item.get('path'): continue
+        p = Path(item['path'])
+        at = float(item.get('at', 0.0)); vol = float(item.get('volume', 0.22))
+        if p.is_file() and 0.0 <= at < max(0.0, dur - 0.1) and 0.0 < vol <= 0.5:
+            sfx_list.append((str(p), at, vol))
     cmd=['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y','-i',str(path)]; filters=[]; n=1
     if music: cmd+=['-stream_loop','-1','-i',str(music)]; mi=n; n+=1
     if outro: cmd+=['-i',str(outro)]; oi=n; od=probe_duration(outro)
     if outro and not .1<=od<=10: raise ValueError('Outro must be 0.1–10 seconds')
+    sfx_inputs = []
+    for sp, at, vol in sfx_list:
+        cmd += ['-i', sp]; sfx_inputs.append((n, at, vol)); n += 1
     def audio(i,d,label,source):
         prefix=f'[{i}:a]' if has_audio(source) else 'anullsrc=r=48000:cl=stereo,'
         filters.append(prefix+f'aresample=48000,aformat=channel_layouts=stereo,apad,atrim=duration={d},asetpts=PTS-STARTPTS[{label}]')
     audio(0,dur,'speech',path); a='speech'
+    sfx_labels = []
+    for idx, (si, at, vol) in enumerate(sfx_inputs):
+        ms = max(0, int(round(at * 1000)))
+        lbl = f'sfx{idx}'
+        filters.append(
+            f'[{si}:a]aresample=48000,aformat=channel_layouts=stereo,volume={vol},'
+            f'atrim=duration=1.5,adelay={ms}|{ms},apad,atrim=duration={dur},asetpts=PTS-STARTPTS[{lbl}]'
+        )
+        sfx_labels.append(f'[{lbl}]')
     if music:
         filters.append(f'[{mi}:a]aresample=48000,aformat=channel_layouts=stereo,volume={gain},atrim=duration={dur},afade=t=in:d=0.5,afade=t=out:st={max(0,dur-.7)}:d=0.7,asetpts=PTS-STARTPTS[music]')
-        filters.extend(['[speech]asplit=2[voice][key]','[music][key]sidechaincompress=threshold=0.025:ratio=6:attack=20:release=300[ducked]','[voice][ducked]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[mixed]']); a='mixed'
+        filters.extend(['[speech]asplit=2[voice][key]','[music][key]sidechaincompress=threshold=0.025:ratio=6:attack=20:release=300[ducked]'])
+        inputs_mix = '[voice][ducked]' + ''.join(sfx_labels)
+        filters.append(f'{inputs_mix}amix=inputs={2 + len(sfx_labels)}:duration=first:normalize=0,alimiter=limit=0.95[mixed]')
+        a='mixed'
+    elif sfx_labels:
+        inputs_mix = '[speech]' + ''.join(sfx_labels)
+        filters.append(f'{inputs_mix}amix=inputs={1 + len(sfx_labels)}:duration=first:normalize=0,alimiter=limit=0.95[mixed]')
+        a='mixed'
     if outro:
         def normalize(i,label): filters.append(f'[{i}:v]fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,setpts=PTS-STARTPTS[{label}]')
         normalize(0,'v0'); normalize(oi,'v1'); audio(oi,od,'a1',outro)

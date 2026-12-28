@@ -72,7 +72,7 @@ class YouTubeAuth:
                 raise AuthFailure("changed")
             if require_existing and (not self.token_path.parent.is_dir() or not self.token_path.is_file()):
                 raise AuthFailure("not_connected")
-            with acquire_token_lock(self.token_path, nonblocking=nonblocking_lock):
+            with inprocess_token_mutex(self.token_path), acquire_token_lock(self.token_path, nonblocking=nonblocking_lock):
                 if before_save is not None and not before_save():
                     raise AuthFailure("changed")
                 if require_existing and (not self.token_path.parent.is_dir() or not self.token_path.is_file()):

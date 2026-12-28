@@ -224,7 +224,7 @@ class SubtitleGenerator:
         )
 
         font_size = self.config.get(
-            "font_size", 76
+            "font_size", 84
         )
 
         primary = self.config.get(
@@ -240,7 +240,7 @@ class SubtitleGenerator:
         )
 
         outline_width = self.config.get(
-            "outline_width", 5
+            "outline_width", 6
         )
 
         shadow = self.config.get(
@@ -277,6 +277,20 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
         events = []
 
+        # Add a crisp 2.4s top-safe-zone hook banner from the opening words so cold viewers get instant context.
+        if words:
+            opening = [self.format_word(w["word"]).strip() for w in words[:8] if self.format_word(w["word"]).strip()]
+            while opening and opening[0].lower().strip(" .,!?") in {"so", "and", "well", "alright", "okay", "ok", "um", "uh", "like"}:
+                opening.pop(0)
+            hook_line = " ".join(opening[:6]).strip(" .,;:-")
+            if len(hook_line) >= 6:
+                if len(hook_line) > 38:
+                    hook_line = hook_line[:35].rsplit(" ", 1)[0] + "..."
+                hook_line = hook_line.replace("{", "").replace("}", "")
+                events.append(
+                    f"Dialogue: 1,0:00:00.00,0:00:02.40,Default,,0,0,0,,{{\\an8\\pos(540,260)\\fs56\\b1\\c&H0000FFFF&\\3c&H00000000&\\bord5\\shad2\\fad(0,250)}}{hook_line}"
+                )
+
         for group in groups:
 
             for index, active_word in enumerate(group):
@@ -307,11 +321,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                         text = (
                             r"{\c"
                             + highlight
-                            + "}"
+                            + r"\fscx110\fscy110}"
                             + text
                             + r"{\c"
                             + primary
-                            + "}"
+                            + r"\fscx100\fscy100}"
                         )
 
                     styled_words.append(text)

@@ -73,7 +73,7 @@ def create_profile(root, name, channel, template, max_per_day=3, interval_hours=
 
 def _create_profile(root, name, channel, template, max_per_day=3, interval_hours=4, *, require_consent=False, private_sources=False, portable_paths=False):
     if not CHANNEL.fullmatch(channel): raise ValueError('Expected a YouTube UC channel ID')
-    if type(max_per_day) is not int or not 1<=max_per_day<=20 or not 0<=interval_hours<=168:
+    if type(max_per_day) is not int or not 1<=max_per_day<=24 or not 0<=interval_hours<=168:
         raise ValueError('Invalid upload limits')
     location=root/'data'/'profiles'/name
     output=location/'config.yaml'
@@ -104,11 +104,14 @@ def _create_profile(root, name, channel, template, max_per_day=3, interval_hours
         for key in ('raw','audio','transcripts','highlights','clips','subtitles','metadata'):
             settings[key]=path(key)
     config['duplicates']={'enabled':True}
-    config.setdefault('editing_v12',{}).update(enabled=True,pause_uploads=True)
+    config.setdefault('editing_v12',{}).update(enabled=True,pause_uploads=True,default_music='__auto__',default_music_volume=0.05,sfx_enabled=True,sfx_volume=0.22)
     if require_consent:
         config['editing_v12'].update(playlist_enabled=False, playlists={})
     config.setdefault('editing_v12',{}).setdefault('niche','mixed')
-    config['automation_policy']={'enabled':False,'mode':'review','min_duration':30,'max_duration':60}
+    lang=str(config.get('transcription',{}).get('language','en')).strip().lower()
+    if lang not in ('en','hi'): lang='en'
+    config.setdefault('transcription',{})['language']=lang
+    config['automation_policy']={'enabled':False,'mode':'review','min_duration':30,'max_duration':45,'language':lang}
     config.setdefault('lifecycle',{}).update(schedule=False,schedule_channel=None,cleanup=False,protect=True)
     from pipeline.workspace_auth import account_record
     account=account_record(root)

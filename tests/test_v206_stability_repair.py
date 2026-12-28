@@ -1666,6 +1666,170 @@ class V206FinalAuditTests(unittest.TestCase):
         self.assertTrue(val['provisioning_and_candidate']['fresh_workspace_provisioned'])
         self.assertEqual(val['provisioning_and_candidate']['private_data_leaks'], 0)
 
+    def test_sec08_prestart_limit_cooldown_and_slot_release(self):
+        from pipeline.publishing_worker import PublishingWorker
+        from pipeline.lifecycle import backlog_status
+        from pipeline.creator_jobs import normalize
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cid = 'UC' + 'u' * 22
+            cfg = _base_config(root, expected_channel=cid)
+            cfg['editing_v12'].update(enabled=True, pause_uploads=False)
+            cfg['duplicates']['enabled'] = True
+            cfg['source_acquisition'] = 'local_only'
+            cfg['privacy_consent_required'] = True
+            acknowledge_privacy(cfg)
+            cfg['creator_job'] = normalize({'category': 'general', 'layout': 'blurred_background', 'min_duration': 30, 'max_duration': 60})
+            cfg['automation_policy'].update(enabled=True, mode='automatic_public', public_channel_consent=cid, min_duration=30, max_duration=60)
+            cfg['youtube'].update(expected_channel_id=cid, privacy_status='public', made_for_kids=False)
+            cfg['publishing'].update(
+                enabled=True, auto_upload=True, auto_approve=False,
+                max_uploads_per_day=24, upload_interval_hours=0, privacy_status='public',
+            )
+            cfg['lifecycle'].update(schedule=True, schedule_channel=cid, scheduled_uploads_per_day=24,
+                                    scheduled_upload_interval_minutes=1, backlog_days=7,
+                                    publish_times=['10:00', '14:00', '18:00'], cleanup=False, protect=False)
+
+            w = PublishingWorker(cfg)
+            try:
+                w.connect_youtube = lambda: 'connected'
+                w.uploader.channel = {'channel_id': cid}
+
+                class FakeReq:
+                    def __init__(self, body_bytes, status=400):
+                        self.http = SimpleNamespace(request=lambda *a, **kw: (SimpleNamespace(status=status, get=lambda k, d=None: None), body_bytes))
+                        self.uri = 'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable'
+                        self.method = 'POST'
+                        self.body = '{}'
+                        self.body_size = 2
+                        self.headers = {}
+                        self.resumable_uri = None
+                        self.resumable_progress = 0
+
+                def set_http(body_bytes, status=400):
+                    req = FakeReq(body_bytes, status=status)
+                    w.uploader.youtube = SimpleNamespace(videos=lambda: SimpleNamespace(insert=lambda **kw: req))
+
+                v1 = root / 'clip1.mp4'
+                _make_sample_video(v1, duration=32, width=1080, height=1920, freq=440)
+                ev1 = record_render_evidence(cfg, {'video': str(v1), 'duration': 32.0, 'layout': 'blurred_background', 'category': 'general'})
+                self.assertTrue(ev1['passed'], ev1)
+                c1 = _make_queue_clip(w.queue, v1, cfg, title='LimitClip', source_url=None, local_receipt_data=local_receipt(v1))
+                revalidate(cfg, c1, human=True)
+                w.queue.approve_clip(c1['id'])
+
+                # 1) YouTube uploadLimitExceeded -> clip preserved as approved, zero unconfirmed slot reservation!
+                limit_body = json.dumps({'error': {'code': 400, 'message': 'The user has exceeded the number of videos they may upload.', 'errors': [{'reason': 'uploadLimitExceeded'}]}}).encode('utf-8')
+                set_http(limit_body, status=400)
+                self.assertEqual(w.process_once(execute=True, maintenance=False), 'upload_limit_cooldown')
+                self.assertEqual(w.queue.get_clip(c1['id'])['status'], 'approved')
+                self.assertIsNone(w.recovery.get_state(c1['id']))
+                self.assertEqual(backlog_status(cfg, w.recovery.get_states(), cid)['unconfirmed'], 0)
+
+                # 2) Non-limit 400 (e.g. invalidTitle) -> failed with actual error text, AND releases publish_at slot (0 unconfirmed)
+                bad_body = json.dumps({'error': {'code': 400, 'message': 'Invalid video metadata.', 'errors': [{'reason': 'invalidTitle'}]}}).encode('utf-8')
+                set_http(bad_body, status=400)
+                self.assertEqual(w.process_once(execute=True, maintenance=False), 'failed')
+                row_q = w.queue.get_clip(c1['id'])
+                self.assertEqual(row_q['status'], 'failed')
+                self.assertIn('invalidTitle', row_q['error_message'])
+                rec_1 = w.recovery.get_state(c1['id'])
+                self.assertEqual(rec_1['state'], 'failed')
+                self.assertIsNone(rec_1['publish_at'])
+                self.assertEqual(backlog_status(cfg, w.recovery.get_states(), cid)['unconfirmed'], 0)
+
+                # 3) Ambiguous 504 -> STILL enters reconciliation_required and retains publish_at slot!
+                v2 = root / 'clip2.mp4'
+                subprocess.run(
+                    ['ffmpeg', '-nostdin', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'smptebars=size=1080x1920:rate=5:duration=32',
+                     '-f', 'lavfi', '-t', '32', '-i', 'sine=frequency=520:sample_rate=44100', '-c:v', 'libx264', '-preset', 'ultrafast',
+                     '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(v2)],
+                    check=True,
+                )
+                ev2 = record_render_evidence(cfg, {'video': str(v2), 'duration': 32.0, 'layout': 'blurred_background', 'category': 'general'})
+                self.assertTrue(ev2['passed'], ev2)
+                c2 = _make_queue_clip(w.queue, v2, cfg, title='AmbClip', source_url=None, local_receipt_data=local_receipt(v2))
+                revalidate(cfg, c2, human=True)
+                w.queue.approve_clip(c2['id'])
+                set_http(b'gateway timeout', status=504)
+                self.assertEqual(w.process_once(execute=True, maintenance=False), 'reconciliation_required')
+                rec_2 = w.recovery.get_state(c2['id'])
+                self.assertEqual(rec_2['state'], 'reconciliation_required')
+                self.assertIsNotNone(rec_2['publish_at'])
+                self.assertEqual(backlog_status(cfg, w.recovery.get_states(), cid)['unconfirmed'], 1)
+            finally:
+                _close_worker_logs(w)
+
+    def test_sec09_sfx_engaging_render_and_clean_titles(self):
+        from pipeline import sfx_library
+        from pipeline.intelligent_editing import contextual_title, digest
+        from pipeline.channel_profiles import create_profile
+
+        rows = sfx_library.catalog(ROOT)
+        self.assertEqual(len(rows), 4)
+        for row in rows:
+            self.assertEqual(sfx_library.digest(ROOT / 'assets' / 'sfx_builtin' / row['file']), row['sha256'])
+
+        # contextual_title never cuts a word inside quotes and filters closing outro banter
+        t_clean = contextual_title(
+            'Survive 100 Days Trapped In A Private Jet For Money',
+            'Thank you for watching this episode till the end! There is still a crazy secret left inside the hidden bunker.',
+            'general',
+            limit=70,
+        )
+        self.assertNotIn('Thank you for watching', t_clean)
+        self.assertLessEqual(len(t_clean), 70)
+        if '“' in t_clean:
+            self.assertTrue(t_clean.endswith('”') or t_clean.endswith('…'))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = _base_config(root, channel_id='eng', expected_channel='UC' + 'e' * 22)
+            # Future channels get auto music, SFX enabled, and crisp 45s default max_duration
+            new_cfg_path = create_profile(root, 'future_ch', 'UC' + 'f' * 22, cfg)
+            import yaml as _yaml
+            new_cfg = _yaml.safe_load(new_cfg_path.read_text(encoding='utf-8-sig'))
+            self.assertEqual(new_cfg['editing_v12']['default_music'], '__auto__')
+            self.assertTrue(new_cfg['editing_v12']['sfx_enabled'])
+            self.assertEqual(new_cfg['automation_policy']['max_duration'], 45)
+
+            # Real FFmpeg render with blurred_background + SFX cues + built-in music
+            src = root / 'source.mp4'
+            _make_sample_video(src, duration=18, width=320, height=180, freq=440)
+            cfg['video'].update(width=180, height=320, fps=5, encoder='libx264', cpu_preset='ultrafast')
+            cfg['editing_v12'].update(enabled=True, default_music='__auto__', default_music_volume=0.05, sfx_enabled=True, sfx_volume=0.22, niche='mixed')
+            cfg['_source_context'] = {'title': 'Crazy Speed Chess Match', 'url': 'https://www.youtube.com/watch?v=sfxfixture01', 'category': 'gaming', 'verified_category': 'gaming'}
+            words = [{'word': w, 'start': i * 0.6, 'end': i * 0.6 + 0.5} for i, w in enumerate('Wait look at what just happened in the final round right now!'.split())]
+            segs = [{'start': 0.0, 'end': 4.0, 'text': 'Wait look at what just happened!', 'words': words[:6]},
+                    {'start': 8.5, 'end': 14.0, 'text': 'In the final round right now!', 'words': words[6:]}]
+            hl = {'rank': 1, 'start': 0.0, 'end': 16.0, 'duration': 16.0, 'score': 0.85, 'transcript': 'Wait look at what just happened in the final round right now!'}
+            out_dir = root / 'rendered'
+            res = ie_render(cfg, src, {'duration': 18.0, 'segments': segs}, hl, out_dir)
+            ev = res['editing_evidence']
+            self.assertTrue(ev['passed'], ev)
+            self.assertTrue(ev['music']['applied'])
+            self.assertTrue(ev['sfx']['applied'])
+            self.assertGreaterEqual(ev['sfx']['count'], 2)
+            self.assertEqual(ev['sha256'], digest(res['video']))
+            ass_text = (out_dir / 'subtitles' / 'source_short_01.ass').read_text(encoding='utf-8')
+            self.assertIn(r'\an8\pos(540,260)', ass_text)
+            self.assertIn(r'\fscx110\fscy110', ass_text)
+
+    def test_sec10_hindi_english_language_only(self):
+        from pipeline.transcription import Transcriber
+        for valid, norm in [('en', 'en'), ('hi', 'hi'), ('English', 'en'), ('Hindi', 'hi')]:
+            self.assertEqual(Transcriber.normalize_language(valid), norm)
+        for bad in ('auto', 'fr', 'es', 'de', 'ja', ''):
+            with self.assertRaises(ValueError):
+                Transcriber.normalize_language(bad)
+            with self.assertRaises(ValueError):
+                ui_build_config({}, {'channel_id': 'UC' + 'a' * 22, 'channel_name': 'Ch', 'mode': 'review', 'language': bad}, None)
+        for valid, norm in [('en', 'en'), ('hi', 'hi')]:
+            out = ui_build_config({}, {'channel_id': 'UC' + 'a' * 22, 'channel_name': 'Ch', 'mode': 'review', 'language': valid}, None)
+            self.assertEqual(out['transcription']['language'], norm)
+            self.assertEqual(out['automation_policy']['language'], norm)
+
 
 if __name__ == '__main__':
     loader = unittest.defaultTestLoader

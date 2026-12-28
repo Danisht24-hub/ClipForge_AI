@@ -17,6 +17,11 @@ MAGIC = b'CLIPFORGE-DPAPI-1\n'
 
 _TOKEN_MUTEX_GUARD = threading.Lock()
 _TOKEN_MUTEXES = {}
+_TOKEN_LOCK_STATE = threading.local()
+
+
+def _token_key(token_path):
+    return os.path.normcase(os.path.abspath(os.fspath(token_path)))
 
 
 class TokenStorageError(RuntimeError):
@@ -25,7 +30,7 @@ class TokenStorageError(RuntimeError):
 
 @contextmanager
 def inprocess_token_mutex(token_path):
-    key = os.path.normcase(str(Path(token_path).absolute()))
+    key = _token_key(token_path)
     with _TOKEN_MUTEX_GUARD:
         lock = _TOKEN_MUTEXES.get(key)
         if lock is None:
@@ -40,13 +45,36 @@ def acquire_token_lock(token_path, *, nonblocking=False, timeout=10.0):
     """Acquire advisory file lock for a specific token file cleanly as a leaf lock."""
     from pipeline.application_lock import ApplicationLock
     from pipeline.oauth_errors import AuthFailure
-    lock = ApplicationLock(Path(str(token_path) + '.lock'))
-    deadline = time.monotonic() + (0.5 if nonblocking else float(timeout))
+    abs_path = os.path.abspath(os.fspath(token_path))
+    key = os.path.normcase(abs_path)
+    held = getattr(_TOKEN_LOCK_STATE, 'held', None)
+    if held is None:
+        held = {}
+        _TOKEN_LOCK_STATE.held = held
+    depth = held.get(key, 0)
+    if depth > 0:
+        # Same-thread re-entry avoids deadlocking against outer token lock handles.
+        held[key] = depth + 1
+        try:
+            yield
+        finally:
+            if held.get(key, 1) <= 1:
+                held.pop(key, None)
+            else:
+                held[key] -= 1
+        return
+    lock = ApplicationLock(Path(abs_path + '.lock'))
+    deadline = time.monotonic() + (2.0 if nonblocking else float(timeout))
     while True:
         if lock.acquire():
+            held[key] = 1
             try:
                 yield
             finally:
+                if held.get(key, 1) <= 1:
+                    held.pop(key, None)
+                else:
+                    held[key] -= 1
                 lock.release()
             return
         if time.monotonic() >= deadline:

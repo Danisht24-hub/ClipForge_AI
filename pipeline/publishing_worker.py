@@ -933,12 +933,37 @@ class PublishingWorker:
             definitely_not_started = bool(
                 getattr(error, "_clipforge_proven_not_started", False)
             )
+            err_msg = (str(error) or type(error).__name__)[:240]
+            self.logger.warning(
+                "Upload attempt for queue ID %s failed (%s): %s",
+                queue_id,
+                type(error).__name__,
+                err_msg,
+            )
+
+            err_reason = (getattr(error, "reason", None) or "").lower()
+            err_lower = err_msg.lower()
+            is_remote_limit = (
+                definitely_not_started
+                and current is not None
+                and current.get("state") == "uploading"
+                and not current.get("session_uri")
+                and not current.get("youtube_video_id")
+                and (
+                    err_reason in {"uploadlimitexceeded", "quotaexceeded"}
+                    or "uploadlimitexceeded" in err_lower
+                    or "exceeded the number of videos" in err_lower
+                )
+            )
+            if is_remote_limit and self.recovery.defer_prestart_limit(queue_id, err_msg):
+                self._remote_limit_wait_seconds = 1800
+                return "upload_limit_cooldown"
 
             state = self.recovery.record_failure(
 
                 queue_id,
 
-                error="Upload interrupted or unsuccessful.",
+                error=err_msg if definitely_not_started else "Upload interrupted or unsuccessful.",
 
                 retryable=retryable,
 
@@ -956,7 +981,7 @@ class PublishingWorker:
 
                     queue_id,
 
-                    "Maximum upload attempts exhausted."
+                    err_msg if (definitely_not_started and err_msg) else "Maximum upload attempts exhausted."
                 )
 
             if isinstance(error, KeyboardInterrupt):
@@ -1102,6 +1127,11 @@ class PublishingWorker:
                     continue
 
                 retry_delay = self.initial_retry_delay
+                if result == 'upload_limit_cooldown':
+                    wait_s = int(getattr(self, '_remote_limit_wait_seconds', 1800) or 1800)
+                    self.logger.warning('YouTube remote upload/rate limit reached; pausing uploads cleanly for %ss without failing clips.', wait_s)
+                    self.stop_event.wait(wait_s)
+                    continue
                 if result == 'visibility_mismatch':
                     self.logger.warning('Publishing safety hold retained; inspect YouTube Studio. Checking again after cooldown.')
                     self.stop_event.wait(max(self.check_interval,300))

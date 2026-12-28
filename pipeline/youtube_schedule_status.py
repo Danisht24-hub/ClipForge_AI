@@ -229,12 +229,24 @@ class ScheduleSnapshot:
                 self.last_attempt = tick
                 config_path = getattr(app, 'config_path', None)
                 def still_allowed():
-                    with app.control_lock:
+                    # Never block on control_lock while holding token locks (avoids AB-BA deadlock with check_remote).
+                    acquired = False
+                    deadline = time.monotonic() + 0.05
+                    while not acquired:
+                        acquired = app.control_lock.acquire(blocking=False)
+                        if acquired or time.monotonic() >= deadline:
+                            break
+                        time.sleep(0.005)
+                    if not acquired:
+                        return False
+                    try:
                         if not allowed(app.config):
                             return False
                         cur = app.config.get('youtube', {})
                         if (cur.get('expected_channel_id'), cur.get('token_path','credentials/token.json'), token_binding(app, cur)) != key:
                             return False
+                    finally:
+                        app.control_lock.release()
                     if config_path is not None and not Path(config_path).is_file():
                         return False
                     return True

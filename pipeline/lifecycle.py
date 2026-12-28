@@ -53,8 +53,8 @@ def scheduled_upload_limits(config):
     p=config.get('lifecycle',{}); pub=config.get('publishing',{})
     count=float(p.get('scheduled_uploads_per_day',pub.get('max_uploads_per_day',3)))
     minutes=float(p.get('scheduled_upload_interval_minutes',float(pub.get('upload_interval_hours',4))*60))
-    if not math.isfinite(count) or not count.is_integer() or not 1<=count<=20:
-        raise ValueError('Scheduled upload limit must be 1–20 per rolling 24 hours.')
+    if not math.isfinite(count) or not count.is_integer() or not 1<=count<=24:
+        raise ValueError('Scheduled upload limit must be 1–24 per rolling 24 hours.')
     if not math.isfinite(minutes) or not 1<=minutes<=10080:
         raise ValueError('Scheduled upload interval must be 1–10080 minutes.')
     return int(count), minutes
