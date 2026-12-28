@@ -42,7 +42,7 @@ def settings(config):
         raise ValueError('Choose 1–3 distinct HH:MM publishing times (local timezone).')
     schedule_zone(config)
     days = int(p.get('backlog_days',7)); free = float(p.get('min_free_gb',20)); cap = float(p.get('max_media_gb',30))
-    if not 1<=days<=7 or not math.isfinite(free) or not 1<=free<=1000 or not math.isfinite(cap) or not 1<=cap<=1000:
+    if not 1<=days<=8 or not math.isfinite(free) or not 1<=free<=1000 or not math.isfinite(cap) or not 1<=cap<=1000:
         raise ValueError('Invalid storage or backlog limits.')
     return dict(schedule=p.get('schedule') is True, cleanup=p.get('cleanup') is True,
                 protect=p.get('protect') is True, publish_times=sorted(times),backlog_days=days,min_free_gb=free,max_media_gb=cap)

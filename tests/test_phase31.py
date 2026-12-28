@@ -36,6 +36,15 @@ def main():
         r.rows.append(dict(destination_channel_id=cid,publish_at=slot,state='completed',schedule_confirmed=1))
     assert choose_slot(config,r,cid,now) is None
     assert backlog_status(config,r.rows,cid,now)==dict(target=21,reserved=21,confirmed=21,open=0,unconfirmed=0,missed_unconfirmed=0)
+    cfg8=dict(config,lifecycle=dict(config['lifecycle'],backlog_days=8))
+    r8=Recovery()
+    for i in range(24):
+        s8=choose_slot(cfg8,r8,cid,now); assert s8
+        dt8=utc(s8).astimezone(IST)
+        assert dt8.day==4+i//3 and dt8.hour==(10,14,18)[i%3]
+        r8.rows.append(dict(destination_channel_id=cid,publish_at=s8,state='completed',schedule_confirmed=1))
+    assert choose_slot(cfg8,r8,cid,now) is None
+    assert backlog_status(cfg8,r8.rows,cid,now)==dict(target=24,reserved=24,confirmed=24,open=0,unconfirmed=0,missed_unconfirmed=0)
     r.rows[1]['schedule_confirmed']=0
     assert backlog_status(config,r.rows,cid,now)['unconfirmed']==1
     late=datetime(2026,12,4,8,20,tzinfo=timezone.utc) # 13:50 IST
