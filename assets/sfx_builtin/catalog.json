@@ -34,5 +34,32 @@
     "sha256": "1bff85546fc105f2871e002a4102e4afbf1ed2c7957334be6e8d182e88c4e836",
     "origin": "Original procedural synthesis; no external recordings or samples",
     "permission": "May use, edit and publish in your videos, including monetized videos; no attribution required for this bundled audio"
+  },
+  {
+    "file": "cf_sfx_vineboom.wav",
+    "title": "Meme Boom Thump",
+    "role": "boom",
+    "duration": 0.65,
+    "sha256": "c7877553cea773d592d05107f6201e8a23dafc72c6afddf0ebced3fc370ef0bd",
+    "origin": "Original procedural synthesis; no external recordings or samples",
+    "permission": "May use, edit and publish in your videos, including monetized videos; no attribution required for this bundled audio"
+  },
+  {
+    "file": "cf_sfx_scratch.wav",
+    "title": "Vinyl Rewind Scratch",
+    "role": "scratch",
+    "duration": 0.28,
+    "sha256": "ffa1666c3ab1732ebea4c847091c5d3497b58cb6c22355a9e23a2b5d2b2bfef4",
+    "origin": "Original procedural synthesis; no external recordings or samples",
+    "permission": "May use, edit and publish in your videos, including monetized videos; no attribution required for this bundled audio"
+  },
+  {
+    "file": "cf_sfx_ding.wav",
+    "title": "Punchline Ding",
+    "role": "ding",
+    "duration": 0.42,
+    "sha256": "92fd19eaba11d5a9c8feb1e45aa16882a0a0c01963f0c61adbeb2b98bee893a6",
+    "origin": "Original procedural synthesis; no external recordings or samples",
+    "permission": "May use, edit and publish in your videos, including monetized videos; no attribution required for this bundled audio"
   }
 ]

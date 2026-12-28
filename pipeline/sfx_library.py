@@ -137,7 +137,7 @@ def select_cues(config, highlight, transcript, duration, root=ROOT):
     if not hook_path and not builtins and not custom:
         return []
 
-    accent_pool = [p for role in ('accent', 'impact', 'payoff') if role in builtins for p in (builtins[role],)]
+    accent_pool = [p for role in ('boom', 'scratch', 'ding', 'accent', 'impact', 'payoff') if role in builtins for p in (builtins[role],)]
     if custom:
         accent_pool = custom + accent_pool
     if not accent_pool and hook_path:
@@ -147,7 +147,7 @@ def select_cues(config, highlight, transcript, duration, root=ROOT):
     if hook_path:
         cues.append({'path': str(hook_path), 'at': 0.06, 'volume': round(vol, 3)})
 
-    # Find natural sentence boundaries inside [7.0, dur - 3.5] spaced at least 8.5s apart.
+    # Find reaction/punchline boundaries inside [4.5, dur - 2.5] spaced at least 6.5s apart.
     start_t = float(highlight.get('start', 0.0) or 0.0)
     candidates = []
     for seg in (transcript or {}).get('segments', []):
@@ -156,27 +156,44 @@ def select_cues(config, highlight, transcript, duration, root=ROOT):
             text = str(seg.get('text', ''))
         except (KeyError, TypeError, ValueError):
             continue
-        if 7.0 <= rel_t <= dur - 3.5:
-            weight = 2 if ('!' in text or '?' in text) else 1
-            candidates.append((weight, rel_t))
+        if 4.5 <= rel_t <= dur - 2.5:
+            low = text.lower()
+            role_pref = 'accent'
+            weight = 1
+            if re.search(r'\b(wait|what|no way|stop|hold on|actually)\b|रुको|क्या|अरे|लेकिन', low):
+                role_pref = 'scratch'
+                weight = 3
+            elif re.search(r'\b(crazy|insane|shocked|impossible|unbelievable|bro|omg)\b|पागल|कमाल|असली|!', low):
+                role_pref = 'boom'
+                weight = 3
+            elif re.search(r'\b(\d+|million|billion|crore|lakh|secret|truth|first|percent)\b|सच|राज़|%', low):
+                role_pref = 'ding'
+                weight = 2
+            elif '?' in low:
+                role_pref = 'pop'
+                weight = 2
+            candidates.append((weight, rel_t, role_pref))
 
     picked = []
     if candidates:
         candidates.sort(key=lambda item: (-item[0], item[1]))
-        for _w, rel_t in candidates:
-            if all(abs(rel_t - p) >= 8.5 for p in picked):
-                picked.append(rel_t)
-            if len(picked) >= 2:
+        for _w, rel_t, role_pref in candidates:
+            if all(abs(rel_t - p[0]) >= 6.5 for p in picked):
+                picked.append((rel_t, role_pref))
+            if len(picked) >= 4:
                 break
-        picked.sort()
+        picked.sort(key=lambda item: item[0])
     else:
-        for frac in (0.36, 0.70):
+        for frac, role_pref in ((0.30, 'ding'), (0.58, 'boom'), (0.80, 'payoff')):
             rel_t = round(dur * frac, 2)
-            if 7.0 <= rel_t <= dur - 3.5 and all(abs(rel_t - p) >= 8.5 for p in picked):
-                picked.append(rel_t)
+            if 4.5 <= rel_t <= dur - 2.5 and all(abs(rel_t - p[0]) >= 6.5 for p in picked):
+                picked.append((rel_t, role_pref))
 
-    for idx, rel_t in enumerate(picked):
-        sfx_path = accent_pool[idx % len(accent_pool)]
-        cues.append({'path': str(sfx_path), 'at': round(rel_t, 2), 'volume': round(vol * 0.9, 3)})
+    for idx, (rel_t, role_pref) in enumerate(picked):
+        if custom and idx == 0:
+            sfx_path = custom[0]
+        else:
+            sfx_path = builtins.get(role_pref) or accent_pool[idx % len(accent_pool)]
+        cues.append({'path': str(sfx_path), 'at': round(rel_t, 2), 'volume': round(vol * 0.92, 3)})
 
-    return cues[:4]
+    return cues[:5]

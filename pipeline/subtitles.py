@@ -303,8 +303,34 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
         accent_power = self.config.get("emphasis_color", "&H0055FF7F")
         power_highlight_enabled = self.config.get("power_word_pop", True)
+        callout_enabled = self.config.get("reaction_callouts", True)
+        last_callout_at = -10.0
 
         for group in groups:
+            if callout_enabled and group:
+                g_start = float(group[0]["start"])
+                g_text = " ".join(str(w.get("word", "")) for w in group).lower()
+                if g_start >= 2.8 and g_start - last_callout_at >= 7.0:
+                    callout_label = None
+                    callout_color = "&H0000D7FF&"
+                    if re.search(r"\b(wait|what|no way|hold on)\b|रुको|क्या|अरे", g_text):
+                        callout_label = "WAIT WHAT?!"
+                        callout_color = "&H00FFFF55&"
+                    elif re.search(r"\b(crazy|insane|impossible|unbelievable|shocked|omg)\b|पागल|कमाल", g_text):
+                        callout_label = "WILD!!"
+                        callout_color = "&H0055FF7F&"
+                    elif re.search(r"\b(secret|truth|million|billion|crore|lakh)\b|\d+[%$₹kmbKMB]?|सच|राज़", g_text):
+                        callout_label = "KEY FACT"
+                        callout_color = "&H0000D7FF&"
+                    if callout_label:
+                        c_end = min(float(group[-1]["end"]) + 0.35, g_start + 0.95)
+                        if c_end > g_start + 0.25:
+                            events.append(
+                                f"Dialogue: 1,{ass_timestamp(g_start)},{ass_timestamp(c_end)},Default,,0,0,0,,"
+                                f"{{\\an5\\pos(540,540)\\fs48\\b1\\c{callout_color}\\3c&H00000000&\\bord5\\shad2"
+                                f"\\fscx85\\fscy85\\t(0,110,\\fscx112\\fscy112)\\t(110,220,\\fscx100\\fscy100)\\fad(30,220)}}{callout_label}"
+                            )
+                            last_callout_at = g_start
 
             for index, active_word in enumerate(group):
 

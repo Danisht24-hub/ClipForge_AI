@@ -1767,7 +1767,9 @@ class V206FinalAuditTests(unittest.TestCase):
         from pipeline.channel_profiles import create_profile
 
         rows = sfx_library.catalog(ROOT)
-        self.assertEqual(len(rows), 4)
+        self.assertEqual(len(rows), 7)
+        roles = {row.get('role') for row in rows}
+        self.assertTrue({'hook', 'accent', 'impact', 'payoff', 'boom', 'scratch', 'ding'}.issubset(roles))
         for row in rows:
             self.assertEqual(sfx_library.digest(ROOT / 'assets' / 'sfx_builtin' / row['file']), row['sha256'])
 
@@ -1800,10 +1802,10 @@ class V206FinalAuditTests(unittest.TestCase):
             cfg['video'].update(width=180, height=320, fps=5, encoder='libx264', cpu_preset='ultrafast')
             cfg['editing_v12'].update(enabled=True, default_music='__auto__', default_music_volume=0.05, sfx_enabled=True, sfx_volume=0.22, niche='mixed')
             cfg['_source_context'] = {'title': 'Crazy Speed Chess Match', 'url': 'https://www.youtube.com/watch?v=sfxfixture01', 'category': 'gaming', 'verified_category': 'gaming'}
-            words = [{'word': w, 'start': i * 0.6, 'end': i * 0.6 + 0.5} for i, w in enumerate('Wait look at what just happened in the final round right now!'.split())]
+            words = [{'word': w, 'start': i * 0.6, 'end': i * 0.6 + 0.5} for i, w in enumerate('Wait look at what just happened in the crazy final round right now!'.split())]
             segs = [{'start': 0.0, 'end': 4.0, 'text': 'Wait look at what just happened!', 'words': words[:6]},
-                    {'start': 8.5, 'end': 14.0, 'text': 'In the final round right now!', 'words': words[6:]}]
-            hl = {'rank': 1, 'start': 0.0, 'end': 16.0, 'duration': 16.0, 'score': 0.85, 'transcript': 'Wait look at what just happened in the final round right now!'}
+                    {'start': 8.5, 'end': 14.0, 'text': 'In the crazy final round right now!', 'words': words[6:]}]
+            hl = {'rank': 1, 'start': 0.0, 'end': 16.0, 'duration': 16.0, 'score': 0.85, 'transcript': 'Wait look at what just happened in the crazy final round right now!'}
             out_dir = root / 'rendered'
             res = ie_render(cfg, src, {'duration': 18.0, 'segments': segs}, hl, out_dir)
             ev = res['editing_evidence']
@@ -1815,6 +1817,7 @@ class V206FinalAuditTests(unittest.TestCase):
             ass_text = (out_dir / 'subtitles' / 'source_short_01.ass').read_text(encoding='utf-8')
             self.assertIn(r'\an8\pos(540,260)', ass_text)
             self.assertIn(r'\fscx110\fscy110', ass_text)
+            self.assertIn('WILD!!', ass_text)
 
     def test_sec10_hindi_english_language_only(self):
         from pipeline.transcription import Transcriber
