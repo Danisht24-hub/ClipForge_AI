@@ -301,6 +301,9 @@ def contextual_title(title, text, category, credit=None, limit=90):
         if len(phrase)+2>max_phrase:
             phrase=(phrase[:max(1,max_phrase-3)].rsplit(' ',1)[0] or phrase[:max(1,max_phrase-3)])+'…'
         if len(phrase)+16<limit: label='“'+phrase+'”'
+    elif len(source)>=12:
+        if len(source)<=limit: return source
+        return (source[:max(1,limit-1)].rsplit(' ',1)[0] or source[:max(1,limit-1)])+'…'
     room=max(8,limit-len(label)-3)
     if len(source)>room: source=source[:max(1,room-1)].rsplit(' ',1)[0] or source[:max(1,room-1)]; source+='…'
     out=f'{source} | {label}'

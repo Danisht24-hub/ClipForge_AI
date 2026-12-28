@@ -650,10 +650,14 @@ class ClipForgeAI:
                     if evidence.get('decision',{}).get('source')!='creator_studio':
                         from pipeline.intelligent_editing import contextual_title
                         kind=evidence['decision']['classification']['category']
+                        source_title=self.config.get('_source_context',{}).get('title')
                         item['category']='irl' if kind=='sports' else kind
-                        item['title']=contextual_title(self.config.get('_source_context',{}).get('title'),item.get('transcript'),kind,source_credit,metadata_config.get('max_title_length',90))
-                        item['hashtags']=list(dict.fromkeys(['#Shorts',*tags,*generator.generate_hashtags(item['category'])]))[:5]
-                        item['description']=generator.generate_description(item.get('transcript',''),item['start'],item['end'],item['hashtags'],source_credit)
+                        item['title']=contextual_title(source_title,item.get('transcript'),kind,source_credit,metadata_config.get('max_title_length',90))
+                        search_tags=generator.extract_search_keywords(source_title or item['title'],item.get('transcript',''),item['category'],source_credit)
+                        topic_tags=generator.extract_topic_hashtags(search_tags,category=item['category'],limit=5)
+                        item['search_tags']=search_tags
+                        item['hashtags']=list(dict.fromkeys(['#Shorts',*tags,*topic_tags,*generator.generate_hashtags(item['category'])]))[:5]
+                        item['description']=generator.generate_description(item.get('transcript',''),item['start'],item['end'],item['hashtags'],source_credit,source_title=source_title,search_keywords=search_tags)
                         if source_url: item['description']+='\n\nOriginal video: '+source_url
                         if policy.get('description'): item['description']+='\n\n'+policy['description']
                         item['description']=item['description'][:5000]

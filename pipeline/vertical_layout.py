@@ -29,16 +29,21 @@ class VerticalLayout:
             )
             fg_width = max(2, int(self.width * 1.08) // 2 * 2)
 
+            fg_filter = (
+                f'[fg]scale={fg_width}:{self.height}:force_original_aspect_ratio=decrease:force_divisible_by=2,'
+                f'crop=min(iw\\,{self.width}):min(ih\\,{self.height}):(iw-ow)*(0.5+0.35*sin(2*PI*t/9)):(ih-oh)/2,'
+                'eq=contrast=1.06:saturation=1.14:brightness=0.015,unsharp=5:5:0.45:5:5:0.0,setsar=1[foreground];'
+            )
+
             if layout.get('fast_background'):
                 bw=max(2,self.width//6*2); bh=max(2,self.height//6*2)
                 return (
                     '[0:v]split=2[bg][fg];'
                     f'[bg]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},'
-                    f'gblur=sigma={max(.1,float(blur)/3)},eq=brightness={brightness}:saturation=1.18,'
+                    f'gblur=sigma={max(.1,float(blur)/3)},eq=brightness={brightness}:saturation=1.22,'
                     f'scale={self.width}:{self.height},setsar=1[background];'
-                    f'[fg]scale={fg_width}:{self.height}:force_original_aspect_ratio=decrease:force_divisible_by=2,'
-                    f'crop=min(iw\\,{self.width}):min(ih\\,{self.height}),eq=contrast=1.05:saturation=1.10,setsar=1[foreground];'
-                    '[background][foreground]overlay=(W-w)/2:(H-h)/2[vertical]'
+                    + fg_filter
+                    + '[background][foreground]overlay=(W-w)/2:(H-h)/2[vertical]'
                 )
             return (
                 "[0:v]split=2[bg][fg];"
@@ -47,17 +52,10 @@ class VerticalLayout:
                 ":force_original_aspect_ratio=increase,"
                 f"crop={self.width}:{self.height},"
                 f"gblur=sigma={blur},"
-                f"eq=brightness={brightness}:saturation=1.18,"
+                f"eq=brightness={brightness}:saturation=1.22,"
                 "setsar=1[background];"
-
-                f"[fg]scale={fg_width}:{self.height}"
-                ":force_original_aspect_ratio=decrease"
-                ":force_divisible_by=2,"
-                f"crop=min(iw\\,{self.width}):min(ih\\,{self.height}),"
-                "eq=contrast=1.05:saturation=1.10,"
-                "setsar=1[foreground];"
-
-                "[background][foreground]"
+                + fg_filter
+                + "[background][foreground]"
                 "overlay=(W-w)/2:(H-h)/2"
                 "[vertical]"
             )

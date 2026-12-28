@@ -1830,6 +1830,110 @@ class V206FinalAuditTests(unittest.TestCase):
             self.assertEqual(out['transcription']['language'], norm)
             self.assertEqual(out['automation_policy']['language'], norm)
 
+    def test_sec11_retention_editing_and_search_seo(self):
+        from pipeline.content_analysis import ContentAnalyzer
+        from pipeline.highlight_detection import HighlightDetector
+        from pipeline.metadata_generator import MetadataGenerator
+        from pipeline.subtitles import SubtitleGenerator
+        from pipeline.vertical_layout import VerticalLayout
+        from pipeline.youtube_uploader import YouTubeUploader
+
+        # 1) Bilingual English + Devanagari Hindi analysis
+        ca = ContentAnalyzer()
+        hi_text = "क्या सच में यह सबसे बड़ी गलती थी? लेकिन आखिरकार हमने 10 करोड़ जीत लिए।"
+        hi_tokens = ca.tokenize(hi_text)
+        self.assertIn("गलती", hi_tokens)
+        self.assertIn("करोड़", hi_tokens)
+        hi_scores = ca.analyse(hi_text)
+        self.assertGreater(hi_scores["hook_strength"], 0.3)
+        self.assertGreater(hi_scores["information_density"], 0.3)
+        self.assertGreater(hi_scores["emotional_significance"], 0.2)
+
+        # 2) Dead-air start trimming in adjust_boundaries
+        det = HighlightDetector({"min_duration": 20, "max_duration": 45, "weights": {"audio_energy": 0.5, "reaction_keywords": 0.5}})
+        tr = {
+            "duration": 60.0,
+            "segments": [
+                {
+                    "start": 0.0,
+                    "end": 12.0,
+                    "words": [
+                        {"word": "uh", "start": 0.2, "end": 0.4},
+                        {"word": "Wait", "start": 1.4, "end": 1.8},
+                        {"word": "look!", "start": 1.9, "end": 2.4},
+                    ],
+                },
+                {"start": 12.0, "end": 30.0, "words": [{"word": "crazy", "start": 28.0, "end": 29.0}]},
+            ],
+        }
+        s0, e0 = det.adjust_boundaries(tr, 0.0, 30.0)
+        self.assertGreater(s0, 1.2)
+        self.assertLessEqual(s0, 1.4)
+
+        # 3) Dynamic foreground motion/grading in VerticalLayout
+        vl_filter = VerticalLayout({"video": {"width": 1080, "height": 1920}, "layout": {"mode": "blurred_background", "fast_background": True}}).build_filter()
+        self.assertIn("sin(2*PI*t/9)", vl_filter)
+        self.assertIn("unsharp=", vl_filter)
+
+        # 4) Subtitles power-word pop & Hindi danda split
+        with tempfile.TemporaryDirectory() as td:
+            ass_path = Path(td) / "sub.ass"
+            sg = SubtitleGenerator({"max_words": 4, "uppercase": True})
+            sg.generate_ass(
+                {
+                    "duration": 10.0,
+                    "segments": [{
+                        "start": 0.0,
+                        "end": 5.0,
+                        "words": [
+                            {"word": "Um", "start": 0.1, "end": 0.3},
+                            {"word": "100", "start": 0.4, "end": 0.8},
+                            {"word": "Million", "start": 0.9, "end": 1.4},
+                            {"word": "Secret!", "start": 1.5, "end": 2.0},
+                        ],
+                    }],
+                },
+                ass_path,
+            )
+            ass_txt = ass_path.read_text(encoding="utf-8")
+            self.assertIn(r"\an8\pos(540,260)", ass_txt)
+            self.assertIn("&H0055FF7F", ass_txt)
+            self.assertIn(r"\fscx110\fscy110", ass_txt)
+
+        # 5) Search SEO keywords, description topics, and YouTubeUploader tags
+        mg = MetadataGenerator({"max_hashtags": 5})
+        kws = mg.extract_search_keywords(
+            "IShowSpeed Meets Cristiano Ronaldo | Full Live Stream",
+            "Wait did you see Cristiano Ronaldo react when Speed showed up in Manchester today? Unbelievable viral moment!",
+            category="irl",
+            source_credit="CreatorChannel",
+        )
+        self.assertTrue(any("ronaldo" in k.lower() for k in kws), kws)
+        tags_hash = mg.extract_topic_hashtags(kws, category="irl", limit=5)
+        self.assertEqual(tags_hash[0], "#Shorts")
+        self.assertLessEqual(len(tags_hash), 5)
+        desc = mg.generate_description(
+            "Wait did you see Ronaldo react today?",
+            0,
+            32,
+            tags_hash,
+            source_credit="CreatorChannel",
+            source_title="IShowSpeed Meets Cristiano Ronaldo | Full Live Stream",
+            search_keywords=kws,
+        )
+        self.assertIn("Featured topic:", desc)
+        self.assertIn("Topics:", desc)
+        body = YouTubeUploader({"made_for_kids": False, "language": "en"}).prepare_metadata({
+            "title": "IShowSpeed Meets Cristiano Ronaldo",
+            "description": desc,
+            "hashtags": tags_hash,
+            "search_tags": kws,
+            "category": "irl",
+        })
+        self.assertGreaterEqual(len(body["snippet"]["tags"]), 8)
+        self.assertLessEqual(len(",".join(body["snippet"]["tags"])), 450)
+        self.assertEqual(body["snippet"]["defaultAudioLanguage"], "en")
+
 
 if __name__ == '__main__':
     loader = unittest.defaultTestLoader

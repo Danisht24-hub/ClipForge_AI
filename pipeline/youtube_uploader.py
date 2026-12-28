@@ -213,20 +213,36 @@ class YouTubeUploader:
         )
 
         hashtags = clip.get("hashtags") or []
+        search_tags = list(clip.get("search_tags") or [])
+        if len(search_tags) < 8:
+            try:
+                from pipeline.metadata_generator import MetadataGenerator
+                extracted = MetadataGenerator.extract_search_keywords(
+                    title,
+                    description,
+                    category=clip.get("category", "general"),
+                    source_credit=clip.get("source_credit"),
+                    max_keywords=20,
+                )
+                search_tags.extend(extracted)
+            except Exception:
+                pass
 
         tags = []
+        seen_tags = set()
 
-        for hashtag in hashtags:
+        for raw_tag in [*hashtags, *search_tags]:
 
-            tag = hashtag.lstrip("#").strip()
+            tag = str(raw_tag or "").lstrip("#").strip()
 
-            if tag:
+            if tag and tag.lower() not in seen_tags and len(tag) <= 60:
 
                 candidate = tags + [tag]
 
-                if len(",".join(candidate)) <= 400:
+                if len(",".join(candidate)) <= 450:
 
                     tags.append(tag)
+                    seen_tags.add(tag.lower())
 
         category = clip.get(
             "category", "general"
@@ -255,19 +271,20 @@ class YouTubeUploader:
                 raise ValueError("Scheduled publishing is not authorized.")
             status["publishAt"] = utc(clip["_publish_at"]).isoformat().replace("+00:00", "Z")
 
+        snippet = {
+            "title": title,
+            "description": description[:5000],
+            "tags": tags,
+            "categoryId": category_id,
+        }
+        lang = clip.get("language") or self.config.get("language")
+        if lang in ("en", "hi"):
+            snippet["defaultLanguage"] = lang
+            snippet["defaultAudioLanguage"] = lang
+
         return {
 
-            "snippet": {
-
-                "title": title,
-
-                "description": description[:5000],
-
-                "tags": tags,
-
-                "categoryId": category_id
-
-            },
+            "snippet": snippet,
 
             "status": status
 

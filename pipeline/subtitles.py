@@ -1,8 +1,16 @@
 from pathlib import Path
 import json
 import os
+import re
 import shutil
 import subprocess
+
+_POWER_WORD_RE = re.compile(
+    r"^(?:\d+[%$₹kmbKMB]?|never|always|secret|truth|crazy|insane|impossible|"
+    r"shocked|mistake|warning|million|billion|crore|lakh|win|won|lost|best|worst|"
+    r"first|only|stop|watch|wait|सच|असली|गलती|करोड़|लाख|राज़|कमाल)$",
+    re.IGNORECASE,
+)
 
 _FONT_CACHE = None
 
@@ -156,7 +164,7 @@ class SubtitleGenerator:
             current.append(word)
 
             if word["word"].endswith(
-                (".", "!", "?")
+                (".", "!", "?", "।")
             ):
 
                 groups.append(current)
@@ -277,19 +285,24 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
         events = []
 
-        # Add a crisp 2.4s top-safe-zone hook banner from the opening words so cold viewers get instant context.
-        if words:
-            opening = [self.format_word(w["word"]).strip() for w in words[:8] if self.format_word(w["word"]).strip()]
-            while opening and opening[0].lower().strip(" .,!?") in {"so", "and", "well", "alright", "okay", "ok", "um", "uh", "like"}:
+        # Add a crisp 2.5s top-safe-zone hook banner so cold viewers immediately understand the payoff.
+        hook_line = str(self.config.get("hook_banner") or "").strip()
+        if not hook_line and words:
+            fillers = {"so", "and", "well", "alright", "okay", "ok", "um", "uh", "like", "yeah", "hey", "guys", "basically", "मतलब", "अरे", "तो", "हम्म"}
+            opening = [self.format_word(w["word"]).strip() for w in words[:12] if self.format_word(w["word"]).strip()]
+            while opening and opening[0].lower().strip(" .,!?;:-।") in fillers:
                 opening.pop(0)
-            hook_line = " ".join(opening[:6]).strip(" .,;:-")
-            if len(hook_line) >= 6:
-                if len(hook_line) > 38:
-                    hook_line = hook_line[:35].rsplit(" ", 1)[0] + "..."
-                hook_line = hook_line.replace("{", "").replace("}", "")
-                events.append(
-                    f"Dialogue: 1,0:00:00.00,0:00:02.40,Default,,0,0,0,,{{\\an8\\pos(540,260)\\fs56\\b1\\c&H0000FFFF&\\3c&H00000000&\\bord5\\shad2\\fad(0,250)}}{hook_line}"
-                )
+            hook_line = " ".join(opening[:6]).strip(" .,;:-।")
+        if len(hook_line) >= 6:
+            if len(hook_line) > 38:
+                hook_line = (hook_line[:35].rsplit(" ", 1)[0] or hook_line[:35]) + "..."
+            hook_line = self.format_word(hook_line) if self.config.get("hook_banner") else hook_line.replace("{", "").replace("}", "")
+            events.append(
+                f"Dialogue: 1,0:00:00.00,0:00:02.50,Default,,0,0,0,,{{\\an8\\pos(540,260)\\fs56\\b1\\c&H0000FFFF&\\3c&H00000000&\\bord6\\shad3\\fad(0,250)}}{hook_line}"
+            )
+
+        accent_power = self.config.get("emphasis_color", "&H0055FF7F")
+        power_highlight_enabled = self.config.get("power_word_pop", True)
 
         for group in groups:
 
@@ -312,15 +325,20 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
                 for word_index, word in enumerate(group):
 
+                    raw_token = str(word["word"]).strip(" .,!?;:-।\"'")
                     text = self.format_word(
                         word["word"]
                     )
 
                     if word_index == index:
-
+                        active_color = (
+                            accent_power
+                            if power_highlight_enabled and _POWER_WORD_RE.match(raw_token)
+                            else highlight
+                        )
                         text = (
                             r"{\c"
-                            + highlight
+                            + active_color
                             + r"\fscx110\fscy110}"
                             + text
                             + r"{\c"

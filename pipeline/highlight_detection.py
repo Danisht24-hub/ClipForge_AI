@@ -125,11 +125,17 @@ class HighlightDetector:
 
         for keyword in self.keywords:
 
-            pattern = (
-                r"\b"
-                + re.escape(keyword.lower())
-                + r"\b"
-            )
+            kw = keyword.lower().strip()
+            if not kw:
+                continue
+            if re.search(r"[\u0900-\u097F]", kw):
+                pattern = re.escape(kw)
+            else:
+                pattern = (
+                    r"\b"
+                    + re.escape(kw)
+                    + r"\b"
+                )
 
             matches += len(
                 re.findall(pattern, text)
@@ -186,6 +192,20 @@ class HighlightDetector:
         adjusted_end = min(
             duration, adjusted_end + 0.40
         )
+
+        # Trim leading dead air / filler words so clips open with immediate spoken punch.
+        fillers = {"um", "uh", "umm", "ah", "so", "and", "well", "like", "okay", "ok", "yeah", "मतलब", "अरे", "हम्म"}
+        words_in_win = self.get_words(transcript, adjusted_start, adjusted_end)
+        for word in words_in_win:
+            tok = str(word.get("word", "")).strip(" .,!?;:-।\"'").lower()
+            if not tok or tok in fillers:
+                continue
+            lead_gap = float(word["start"]) - adjusted_start
+            if 0.18 < lead_gap <= 2.5:
+                trimmed_start = max(0.0, float(word["start"]) - 0.04)
+                if self.min_duration <= (adjusted_end - trimmed_start) <= self.max_duration:
+                    adjusted_start = trimmed_start
+            break
 
         length = adjusted_end - adjusted_start
 
@@ -316,14 +336,28 @@ class HighlightDetector:
             in self.weights.items()
         ) / total_weight
 
-        # Avoid closing outro chatter beating real highlights, and favor crisp 26-44s pacing.
+        # Avoid closing outro chatter beating real highlights, reward strong 2.5s opening hooks & 24-44s pacing.
+        open_mask = (timestamps >= start) & (timestamps < start + 2.5)
+        if np.any(open_mask):
+            open_energy = float(np.mean(energy[open_mask]))
+            if open_energy >= 0.55:
+                final_score = min(1.0, final_score + 0.04)
+            elif open_energy < 0.22:
+                final_score = max(0.0, final_score - 0.04)
+
+        opening_words = " ".join(w["word"] for w in words[:15]).lower()
+        if any(q in opening_words for q in ("?", "!", "what", "why", "how", "never", "secret", "crazy", "wait", "क्यों", "क्या", "कैसे")) or re.search(r"\b\d+\b", opening_words):
+            final_score = min(1.0, final_score + 0.04)
+        if text.strip().endswith((".", "!", "?", "।")):
+            final_score = min(1.0, final_score + 0.02)
+
         lower_text = text.lower()
         if any(p in lower_text for p in ("thank you for watching", "thanks for watching", "like and subscribe", "till the end", "see you in the next", "hit the bell")):
             final_score = max(0.0, final_score - 0.25)
-        if 26.0 <= duration <= 44.0:
-            final_score = min(1.0, final_score + 0.03)
+        if 24.0 <= duration <= 44.0:
+            final_score = min(1.0, final_score + 0.04)
         elif duration > 48.0:
-            final_score = max(0.0, final_score - 0.04)
+            final_score = max(0.0, final_score - 0.05)
 
         return {
             "start": round(float(start), 3),

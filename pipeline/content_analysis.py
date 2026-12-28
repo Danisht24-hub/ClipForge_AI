@@ -15,12 +15,17 @@ class ContentAnalyzer:
         would should will shall may might must
         very just really there here then than
         what which who whom when where how
+        है हैं था थी थे का की के को में से पर ने और या
+        यह वह ये वो मैं तुम हम आप इस उस एक ही भी तो हो कर किया करना
+        hai hain tha thi the ka ki ke ko me se par ne aur ya ye wo ek hi bhi toh
     """.split())
 
     FILLER_WORDS = {
         "um", "uh", "umm", "ah",
         "bro", "like", "okay",
-        "yeah", "hmm", "basically"
+        "yeah", "hmm", "basically",
+        "actually", "literally", "honestly",
+        "मतलब", "अरे", "यार", "हम्म", "बस"
     }
 
     HOOK_PATTERNS = [
@@ -32,11 +37,18 @@ class ContentAnalyzer:
         r"\bthe truth is\b",
         r"\bhere is why\b",
         r"\bhere's why\b",
+        r"\bnever\b",
+        r"\bsecret\b",
+        r"\bwatch this\b",
+        r"\blisten\b",
 
         # Strong opinions
         r"\bthe biggest mistake\b",
         r"\bthe problem is\b",
         r"\bmost people\b",
+        r"\bnobody\b",
+        r"\beveryone\b",
+        r"\bstop doing\b",
         r"\bi believe\b",
         r"\bi realized\b",
 
@@ -46,19 +58,30 @@ class ContentAnalyzer:
         r"\bwhat happened\b",
         r"\blet me tell you\b",
         r"\bthe first time\b",
+        r"\bi lost\b",
+        r"\bi won\b",
 
         # Reactions
         r"\bno way\b",
         r"\boh my god\b",
         r"\bi can't believe\b",
         r"\bwe did it\b",
+        r"\bwait\b",
 
         # Educational
         r"\bthe reason\b",
         r"\bthe key\b",
         r"\bhow to\b",
         r"\bwhat happens\b",
-        r"\bwhy\b"
+        r"\bwhy\b",
+
+        # Hindi / Hinglish hooks
+        r"\bkya\b",
+        r"\bkyu\b",
+        r"\bkyunki\b",
+        r"\bsach\b",
+        r"\basli\b",
+        r"(?:क्या|क्यों|कैसे|सच|असली|राज़|गलती|यकीन|देखो|सुनो|सोचो|अगर)"
     ]
 
     EMOTIONAL_WORDS = {
@@ -72,7 +95,14 @@ class ContentAnalyzer:
         "finally", "unbelievable",
         "success", "failure",
         "proud", "excited",
-        "surprised", "worried"
+        "surprised", "worried",
+        "secret", "truth", "mistake",
+        "warning", "dangerous", "genius",
+        "legend", "million", "billion",
+        "crore", "lakh",
+        "प्यार", "नफरत", "डर", "सपना", "पागल",
+        "खतरनाक", "कमाल", "जबरदस्त", "असली", "धोखा",
+        "जीत", "हार", "करोड़", "लाख"
     }
 
     NARRATIVE_CONNECTORS = {
@@ -82,7 +112,9 @@ class ContentAnalyzer:
         "instead", "until",
         "after", "before",
         "eventually", "actually",
-        "suddenly", "consequently"
+        "suddenly", "consequently",
+        "kyunki", "lekin", "phir", "isliye",
+        "क्योंकि", "लेकिन", "फिर", "तब", "इसलिए", "आखिरकार", "असल"
     }
 
     @staticmethod
@@ -95,7 +127,7 @@ class ContentAnalyzer:
         )
 
         return re.findall(
-            r"[a-z]+(?:'[a-z]+)?|\d+",
+            r"[a-z]+(?:'[a-z]+)?|[\u0900-\u097F]+|\d+",
             text
         )
 
@@ -127,6 +159,9 @@ class ContentAnalyzer:
 
         if re.search(r"\b\d+\b", opening):
             score += 0.15
+
+        if words and words[0].lower().strip(".,!?;:-।") in self.FILLER_WORDS and score < 0.25:
+            score = max(0.0, score - 0.10)
 
         return min(score, 1.0)
 
@@ -192,7 +227,7 @@ class ContentAnalyzer:
         sentences = [
             sentence.strip()
             for sentence in re.split(
-                r"[.!?]+", text
+                r"[.!?।]+", text
             )
             if sentence.strip()
         ]
@@ -205,7 +240,7 @@ class ContentAnalyzer:
         ending_score = (
             1.0
             if text.strip().endswith(
-                (".", "!", "?")
+                (".", "!", "?", "।")
             )
             else 0.0
         )
