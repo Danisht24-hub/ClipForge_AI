@@ -37,6 +37,10 @@ class HighlightDetector:
             "reaction_keywords", []
         )
 
+        self.sound_profile = str(
+            config.get("sound_profile") or ""
+        ).strip().lower()
+
     # -------------------------------------
     # Load audio
     # -------------------------------------
@@ -336,7 +340,7 @@ class HighlightDetector:
             in self.weights.items()
         ) / total_weight
 
-        # Avoid closing outro chatter beating real highlights, reward strong 2.5s opening hooks & 24-44s pacing.
+        # Avoid closing outro chatter beating real highlights, reward strong 2.5s opening hooks, active flow, climax & 24-44s pacing.
         open_mask = (timestamps >= start) & (timestamps < start + 2.5)
         if np.any(open_mask):
             open_energy = float(np.mean(energy[open_mask]))
@@ -345,13 +349,37 @@ class HighlightDetector:
             elif open_energy < 0.22:
                 final_score = max(0.0, final_score - 0.04)
 
+        active_ratio = float(np.mean(window_energy >= 0.18))
+        if active_ratio < 0.45:
+            final_score = max(0.0, final_score - 0.10)
+        elif active_ratio >= 0.72:
+            final_score = min(1.0, final_score + 0.03)
+
+        if len(window_energy) >= 8:
+            mid = len(window_energy) // 2
+            q_end = (len(window_energy) * 3) // 4
+            if float(np.mean(window_energy[q_end:])) > float(np.mean(window_energy[:mid])):
+                final_score = min(1.0, final_score + 0.025)
+
+        lower_text = text.lower()
         opening_words = " ".join(w["word"] for w in words[:15]).lower()
         if any(q in opening_words for q in ("?", "!", "what", "why", "how", "never", "secret", "crazy", "wait", "क्यों", "क्या", "कैसे")) or re.search(r"\b\d+\b", opening_words):
             final_score = min(1.0, final_score + 0.04)
         if text.strip().endswith((".", "!", "?", "।")):
             final_score = min(1.0, final_score + 0.02)
 
-        lower_text = text.lower()
+        if self.sound_profile == "comedy":
+            if peak_score >= 0.30 or "?" in text or "!" in text:
+                final_score = min(1.0, final_score + 0.035)
+            if 22.0 <= duration <= 38.0:
+                final_score = min(1.0, final_score + 0.02)
+        elif self.sound_profile == "phonk":
+            if re.search(r"\b(truth|secret|never|mistake|rich|million|crore|discipline|believe|success|why)\b|सच|असली|करोड़", lower_text):
+                final_score = min(1.0, final_score + 0.04)
+        elif self.sound_profile == "mystery":
+            if re.search(r"\b(wait|secret|hidden|survived|happened|impossible|days|look|found|what)\b|देखो|क्या|राज़", lower_text):
+                final_score = min(1.0, final_score + 0.04)
+
         if any(p in lower_text for p in ("thank you for watching", "thanks for watching", "like and subscribe", "till the end", "see you in the next", "hit the bell")):
             final_score = max(0.0, final_score - 0.25)
         if 24.0 <= duration <= 44.0:

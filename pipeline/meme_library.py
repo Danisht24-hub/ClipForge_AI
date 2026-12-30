@@ -209,7 +209,7 @@ def _pick_meme(pool, keywords, used_names, seed_val):
 
 
 def select_memes(config, highlight, transcript, duration, root=ROOT):
-    """Select up to 2 well-paced meme reaction overlays matching the segment transcript."""
+    """Select up to 2 well-paced meme reaction overlays matching the segment transcript and channel genre."""
     opts = config.get('editing_v12', {})
     creator = config.get('creator_job', {})
     if opts.get('memes_enabled') is False or opts.get('memes_disabled') is True or creator.get('memes_disabled') is True:
@@ -224,6 +224,14 @@ def select_memes(config, highlight, transcript, duration, root=ROOT):
     pool = discover_memes(config, root)
     if not pool:
         return []
+
+    from pipeline.music_library import resolve_sound_profile
+    sound_profile = resolve_sound_profile(config)
+    genre_cat_order = {
+        'comedy': ('laugh_funny', 'roast_savage', 'shock_wtf', 'cringe_ew', 'money_deal', 'hype_win', 'sad_fail_rage', 'chill_focus'),
+        'phonk': ('hype_win', 'money_deal', 'roast_savage', 'chill_focus', 'shock_wtf', 'sad_fail_rage'),
+        'mystery': ('shock_wtf', 'chill_focus', 'sad_fail_rage', 'hype_win', 'roast_savage'),
+    }.get(sound_profile)
 
     try:
         vol = max(0.0, min(0.85, float(opts.get('meme_volume', 0.42))))
@@ -241,7 +249,11 @@ def select_memes(config, highlight, transcript, duration, root=ROOT):
         if 3.2 <= rel_t <= dur - 3.0:
             for priority, (cat, rx, keywords, max_dur) in enumerate(_MEME_RULES):
                 if rx.search(text):
-                    matches.append((priority, rel_t, cat, keywords, max_dur))
+                    if genre_cat_order:
+                        g_pri = genre_cat_order.index(cat) if cat in genre_cat_order else len(genre_cat_order)
+                    else:
+                        g_pri = priority
+                    matches.append((g_pri, rel_t, cat, keywords, max_dur))
                     break
 
     cues = []
@@ -282,17 +294,22 @@ def select_memes(config, highlight, transcript, duration, root=ROOT):
                 'has_audio': meme['has_audio'],
             })
     else:
-        # Fallback: 1 punchy middle reaction meme when transcript had no explicit trigger words
+        # Genre-tailored fallback so even non-matching clips get the channel's signature vibe
         rel_t = round(dur * 0.45, 2)
         if 3.2 <= rel_t <= dur - 3.0:
-            meme = _pick_meme(pool, ('not bad', 'blinking white guy', 'christian bale', 'thumbsup'), used, seed_base)
+            fallback_kws = {
+                'comedy': ('african kid laughing', 'boom roasted', 'black man laugh', 'ayo wtf'),
+                'phonk': ('christian bale', 'beginning to believe', 'butcher - smile', 'kaioken'),
+                'mystery': ('blinking white guy', 'anime zoom', 'binoculars', 'what do mean'),
+            }.get(sound_profile, ('not bad', 'blinking white guy', 'christian bale', 'thumbsup'))
+            meme = _pick_meme(pool, fallback_kws, used, seed_base)
             if meme:
                 clip_dur = round(min(2.0, meme['duration'], max(1.0, dur - rel_t - 0.6)), 2)
                 if clip_dur >= 1.0:
                     cues.append({
                         'path': str(meme['path']),
                         'name': meme['name'],
-                        'category': 'reaction',
+                        'category': sound_profile or 'reaction',
                         'at': rel_t,
                         'trim_start': 0.0,
                         'duration': clip_dur,

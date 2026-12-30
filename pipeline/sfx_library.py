@@ -147,6 +147,9 @@ def select_cues(config, highlight, transcript, duration, root=ROOT):
     if hook_path:
         cues.append({'path': str(hook_path), 'at': 0.06, 'volume': round(vol, 3)})
 
+    from pipeline.music_library import resolve_sound_profile
+    sound_profile = resolve_sound_profile(config)
+
     # Find reaction/punchline boundaries inside [4.5, dur - 2.5] spaced at least 6.5s apart.
     start_t = float(highlight.get('start', 0.0) or 0.0)
     candidates = []
@@ -158,7 +161,7 @@ def select_cues(config, highlight, transcript, duration, root=ROOT):
             continue
         if 4.5 <= rel_t <= dur - 2.5:
             low = text.lower()
-            role_pref = 'accent'
+            role_pref = 'boom' if sound_profile == 'phonk' else 'shimmer' if sound_profile == 'mystery' else 'pop'
             weight = 1
             if re.search(r'\b(wait|what|no way|stop|hold on|actually)\b|रुको|क्या|अरे|लेकिन', low):
                 role_pref = 'scratch'
@@ -167,10 +170,10 @@ def select_cues(config, highlight, transcript, duration, root=ROOT):
                 role_pref = 'boom'
                 weight = 3
             elif re.search(r'\b(\d+|million|billion|crore|lakh|secret|truth|first|percent)\b|सच|राज़|%', low):
-                role_pref = 'ding'
+                role_pref = 'ding' if sound_profile != 'mystery' else 'shimmer'
                 weight = 2
             elif '?' in low:
-                role_pref = 'pop'
+                role_pref = 'pop' if sound_profile != 'mystery' else 'scratch'
                 weight = 2
             candidates.append((weight, rel_t, role_pref))
 

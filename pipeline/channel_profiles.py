@@ -108,8 +108,11 @@ def _create_profile(root, name, channel, template, max_per_day=3, interval_hours
     if require_consent:
         config['editing_v12'].update(playlist_enabled=False, playlists={})
     config.setdefault('editing_v12',{}).setdefault('niche','mixed')
-    lang=str(config.get('transcription',{}).get('language','en')).strip().lower()
-    if lang not in ('en','hi'): lang='en'
+    lang=str(config.get('transcription',{}).get('language','auto')).strip().lower()
+    if lang in ('original','detect','autodetect',''): lang='auto'
+    elif lang=='english': lang='en'
+    elif lang=='hindi': lang='hi'
+    if lang not in ('auto','en','hi') and not re.fullmatch(r'[a-z]{2,3}',lang): lang='auto'
     config.setdefault('transcription',{})['language']=lang
     config['automation_policy']={'enabled':False,'mode':'review','min_duration':30,'max_duration':45,'language':lang}
     config.setdefault('lifecycle',{}).update(schedule=False,schedule_channel=None,cleanup=False,protect=True)

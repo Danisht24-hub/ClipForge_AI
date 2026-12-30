@@ -261,6 +261,9 @@ class ClipForgeAI:
                     "[WARNING] Invalid cached highlights"
                 )
 
+        from pipeline.music_library import resolve_sound_profile
+        sp = resolve_sound_profile(self.config)
+
         if detector_version == "v1":
 
             detector_config = self.config[
@@ -270,6 +273,8 @@ class ClipForgeAI:
             detector_config["max_clips"] = (
                 max_clips
             )
+            if sp:
+                detector_config["sound_profile"] = sp
 
             detector = HighlightDetector(
                 detector_config
@@ -284,6 +289,8 @@ class ClipForgeAI:
             detector_config["max_clips"] = (
                 max_clips
             )
+            if sp:
+                detector_config["sound_profile"] = sp
 
             detector = HighlightDetectorV2(
                 detector_config
@@ -294,6 +301,8 @@ class ClipForgeAI:
             detector_config = dict(self.config["highlights_v2"])
             detector_config.update(self.config.get("highlights_v3", {}))
             detector_config["max_clips"] = max_clips
+            if sp:
+                detector_config["sound_profile"] = sp
             detector = HighlightDetectorV3(detector_config, self.config.get("visual_analysis", {}))
 
         else:
@@ -670,6 +679,12 @@ class ClipForgeAI:
                 publishing_metadata,
                 publish_metadata_path
             )
+
+            try:
+                from pipeline.instagram_export import export_ig_ready
+                export_ig_ready(self.config, publishing_metadata)
+            except Exception:
+                pass
 
             print(
                 f"[SUCCESS] Metadata generated for "

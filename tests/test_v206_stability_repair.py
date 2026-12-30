@@ -1819,16 +1819,18 @@ class V206FinalAuditTests(unittest.TestCase):
             self.assertIn(r'\fscx110\fscy110', ass_text)
             self.assertIn('WILD!!', ass_text)
 
-    def test_sec10_hindi_english_language_only(self):
+    def test_sec10_original_language_auto_and_explicit_codes(self):
         from pipeline.transcription import Transcriber
-        for valid, norm in [('en', 'en'), ('hi', 'hi'), ('English', 'en'), ('Hindi', 'hi')]:
+        for auto_val in ('auto', 'original', 'detect', '', None):
+            self.assertIsNone(Transcriber.normalize_language(auto_val))
+        for valid, norm in [('en', 'en'), ('hi', 'hi'), ('English', 'en'), ('Hindi', 'hi'), ('es', 'es'), ('fr', 'fr')]:
             self.assertEqual(Transcriber.normalize_language(valid), norm)
-        for bad in ('auto', 'fr', 'es', 'de', 'ja', ''):
+        for bad in ('invalid_lang_123', 'en!', '12'):
             with self.assertRaises(ValueError):
                 Transcriber.normalize_language(bad)
             with self.assertRaises(ValueError):
                 ui_build_config({}, {'channel_id': 'UC' + 'a' * 22, 'channel_name': 'Ch', 'mode': 'review', 'language': bad}, None)
-        for valid, norm in [('en', 'en'), ('hi', 'hi')]:
+        for valid, norm in [('auto', 'auto'), ('en', 'en'), ('hi', 'hi'), ('es', 'es')]:
             out = ui_build_config({}, {'channel_id': 'UC' + 'a' * 22, 'channel_name': 'Ch', 'mode': 'review', 'language': valid}, None)
             self.assertEqual(out['transcription']['language'], norm)
             self.assertEqual(out['automation_policy']['language'], norm)
@@ -2007,6 +2009,62 @@ class V206FinalAuditTests(unittest.TestCase):
             self.assertAlmostEqual(dur, 18.0, delta=0.25)
             self.assertTrue(sample_quality(out, 0, dur, layout="blurred_background")["pass"])
             self.assertTrue(audio_quality(out)["pass"])
+
+    def test_sec13_genre_audio_memes_and_ig_export(self):
+        from pipeline.music_library import select, genre_catalog, digest, resolve_sound_profile
+        from pipeline.sfx_library import select_cues
+        from pipeline.instagram_export import export_ig_ready, validate_graph_api_config
+
+        rows = genre_catalog(ROOT)
+        self.assertEqual(len(rows), 6)
+        self.assertEqual({r['mood'] for r in rows}, {'phonk', 'mystery', 'comedy'})
+        for row in rows:
+            self.assertEqual(digest(ROOT / 'assets' / 'music_genres' / row['file']), row['sha256'])
+
+        dec = {'classification': {'category': 'general'}}
+        hl = {'start': 0.0, 'end': 30.0, 'rank': 1, 'transcript': 'This is huge'}
+        for ch_id, exp_profile in [('cliprush_ch', 'comedy'), ('clippod_lrd', 'phonk'), ('clipirl_lrd', 'mystery')]:
+            cfg = {
+                'editing_v12': {'default_music': '__auto__', 'default_music_volume': 0.05},
+                'publishing': {'channel_id': ch_id},
+                'automation_policy': {'channel_name': ch_id},
+                '_source_context': {'url': 'https://www.youtube.com/watch?v=genre1'},
+            }
+            self.assertEqual(resolve_sound_profile(cfg), exp_profile)
+            track_path, eff_gain, meta = select(cfg, {}, dec, hl, root=ROOT)
+            self.assertEqual(meta['mood'], exp_profile)
+            self.assertTrue(Path(track_path).is_file())
+            if exp_profile in ('phonk', 'mystery'):
+                self.assertGreaterEqual(eff_gain, 0.085)
+            cues = select_cues(cfg, hl, {'segments': [{'start': 8.0, 'end': 12.0, 'text': 'Wait look!'}]}, 25.0, root=ROOT)
+            self.assertGreaterEqual(len(cues), 2)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            clip_file = root / 'clips' / 'demo_short_01.mp4'
+            clip_file.parent.mkdir(parents=True)
+            clip_file.write_bytes(b'fake-mp4-bytes')
+            ig_cfg = {
+                'paths': {'clips': str(clip_file.parent)},
+                'publishing': {'channel_id': 'clippod_lrd'},
+                'editing_v12': {'sound_profile': 'phonk'},
+                'lifecycle': {'publish_times': ['10:00', '14:00', '18:00']},
+            }
+            exported = export_ig_ready(ig_cfg, [{
+                'clip_id': 'demo_short_01',
+                'video_path': str(clip_file),
+                'title': 'Midnight Discipline Mindset',
+                'transcript': 'Discipline beats motivation every single day.',
+                'hashtags': ['#Shorts', '#PodcastClips'],
+            }])
+            self.assertEqual(len(exported), 1)
+            self.assertTrue(Path(exported[0]['caption_file']).is_file())
+            cap_text = Path(exported[0]['caption_file']).read_text(encoding='utf-8')
+            self.assertIn('#Phonk', cap_text)
+            self.assertIn('#Reels', cap_text)
+
+        with self.assertRaises(ValueError):
+            validate_graph_api_config({'ig_user_id': '123', 'access_token': 'tok', 'public_media_base_url': 'http://localhost'})
 
 
 if __name__ == '__main__':

@@ -24,12 +24,17 @@ class Transcriber:
 
     @classmethod
     def normalize_language(cls, language):
-        raw = str("en" if language is None else language).strip().lower()
+        import re
+        raw = str("auto" if language is None else language).strip().lower()
+        if raw in ("", "auto", "original", "detect", "autodetect"):
+            return None
         if raw in ("en", "english"):
             return "en"
         if raw in ("hi", "hindi"):
             return "hi"
-        raise ValueError("Language must be English (en) or Hindi (hi) only.")
+        if re.fullmatch(r"[a-z]{2,3}", raw):
+            return raw
+        raise ValueError("Language must be 'auto' (original video language) or a 2-3 letter ISO code (e.g. en, hi).")
 
     def __init__(
         self,
@@ -118,10 +123,10 @@ class Transcriber:
                 result["duration"] = duration
             detected = getattr(info, "language", None)
             if reported_language is None or not chunked:
-                if self.language is None and detected in self.ALLOWED_LANGUAGES:
-                    reported_language = detected
+                if self.language is None:
+                    reported_language = detected or "en"
                 else:
-                    reported_language = self.language or "en"
+                    reported_language = self.language
                 result["language"] = reported_language
             end_limit = offset + len(audio) / self.SAMPLE_RATE if chunked else None
 
@@ -193,7 +198,7 @@ class Transcriber:
             if chunked:
                 prev_boundary = end_limit
                 if self.language is None and language is None and had_speech:
-                    language = info.language if info.language in self.ALLOWED_LANGUAGES else "en"
+                    language = detected or "en"
                     result["language"] = language
                 progress = min(99, int(100 * end_limit / max(.001, duration)))
                 if progress > last_progress:

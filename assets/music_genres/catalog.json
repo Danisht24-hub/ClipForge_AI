@@ -1,0 +1,56 @@
+[
+  {
+    "file": "cf_genre_phonk_drive.mp3",
+    "title": "Dark Phonk Drive",
+    "mood": "phonk",
+    "bpm": 132,
+    "origin": "Original procedural synthesis; no external recordings or samples",
+    "permission": "May use, edit and publish in your videos, including monetized videos; no attribution required for this bundled audio",
+    "sha256": "fe32d3ec0d319a4aea03617f4aa58bc09ee41a476783daf34db91b590baf2d7c"
+  },
+  {
+    "file": "cf_genre_phonk_sigma.mp3",
+    "title": "Midnight Hustle Phonk",
+    "mood": "phonk",
+    "bpm": 118,
+    "origin": "Original procedural synthesis; no external recordings or samples",
+    "permission": "May use, edit and publish in your videos, including monetized videos; no attribution required for this bundled audio",
+    "sha256": "9d34c5fb8b4980edd5e77abee02c14a797bdb3872da2d7f19489b0356a167a59"
+  },
+  {
+    "file": "cf_genre_mystery_pulse.mp3",
+    "title": "Mystery Case Pulse",
+    "mood": "mystery",
+    "bpm": 104,
+    "origin": "Original procedural synthesis; no external recordings or samples",
+    "permission": "May use, edit and publish in your videos, including monetized videos; no attribution required for this bundled audio",
+    "sha256": "9f041a35225149bb31ff3b8fcfd54b991be9a79c86b7949698e04085a4cf7d27"
+  },
+  {
+    "file": "cf_genre_mystery_shadow.mp3",
+    "title": "Deep Mystery Tension",
+    "mood": "mystery",
+    "bpm": 88,
+    "origin": "Original procedural synthesis; no external recordings or samples",
+    "permission": "May use, edit and publish in your videos, including monetized videos; no attribution required for this bundled audio",
+    "sha256": "cdeaf625515a21e21e6625e2de9f15320fc966b17a068f8714daa8dda9c85686"
+  },
+  {
+    "file": "cf_genre_comedy_bounce.mp3",
+    "title": "Creator Comedy Bounce",
+    "mood": "comedy",
+    "bpm": 122,
+    "origin": "Original procedural synthesis; no external recordings or samples",
+    "permission": "May use, edit and publish in your videos, including monetized videos; no attribution required for this bundled audio",
+    "sha256": "509d955f7dfb1a2b6f6a6203032f882f426e8cf12a3906875e1ef3d2fc1f8241"
+  },
+  {
+    "file": "cf_genre_comedy_hype.mp3",
+    "title": "Rush Energy Groove",
+    "mood": "comedy",
+    "bpm": 128,
+    "origin": "Original procedural synthesis; no external recordings or samples",
+    "permission": "May use, edit and publish in your videos, including monetized videos; no attribution required for this bundled audio",
+    "sha256": "479a28de24118bfb4a2b4ec39ecdec92c6fe9ccd0ac349bb9c5ffa09cb2358b7"
+  }
+]

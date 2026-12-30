@@ -68,6 +68,32 @@ def seed(root, target):
     return added
 
 
+def resolve_sound_profile(config, decision=None):
+    """Return channel genre audio profile: 'comedy', 'phonk', 'mystery', or None."""
+    opts = config.get('editing_v12', {})
+    explicit = str(opts.get('sound_profile') or '').strip().lower()
+    if explicit in ('comedy', 'phonk', 'mystery'):
+        return explicit
+    cid = str(config.get('publishing', {}).get('channel_id', '')).lower()
+    cname = str(config.get('automation_policy', {}).get('channel_name', '')).lower()
+    ident = f"{cid} {cname}"
+    if 'rush' in ident:
+        return 'comedy'
+    if 'pod' in ident:
+        return 'phonk'
+    if 'irl' in ident:
+        return 'mystery'
+    return None
+
+
+def genre_catalog(root=ROOT):
+    folder = Path(root) / 'assets' / 'music_genres'
+    if not (folder / 'catalog.json').is_file():
+        return []
+    rows = json.loads((folder / 'catalog.json').read_text(encoding='utf-8'))
+    return [r for r in rows if re.fullmatch(r'[a-z0-9_]+\.mp3', r['file'])]
+
+
 def select(config, settings, decision, highlight, root=ROOT):
     opts = config.get('editing_v12', {})
     if settings.get('music_disabled'):
@@ -76,10 +102,26 @@ def select(config, settings, decision, highlight, root=ROOT):
     gain = settings.get('music_volume', .06) if settings.get('music') else opts.get('default_music_volume', .06)
     if track != AUTO:
         if track and Path(track).is_file():
-            for row in catalog(root):
+            for row in (*catalog(root), *genre_catalog(root)):
                 if Path(track).name==row['file'] and digest(track)==row['sha256']:
                     return track,gain,{k:row[k] for k in ('title','mood','origin','permission','sha256')}
         return track, gain, None
+    context = config.get('_source_context', {})
+    key = f"{config.get('publishing',{}).get('channel_id','default')}:{context.get('url')}:{highlight.get('start')}:{highlight.get('rank')}"
+    profile = resolve_sound_profile(config, decision)
+    if profile:
+        g_rows = [r for r in genre_catalog(root) if r['mood'] == profile]
+        g_folder = Path(root) / 'assets' / 'music_genres'
+        if not g_rows and Path(root) != ROOT:
+            g_rows = [r for r in genre_catalog(ROOT) if r['mood'] == profile]
+            g_folder = ROOT / 'assets' / 'music_genres'
+        if g_rows:
+            row = g_rows[int(hashlib.sha256(key.encode()).hexdigest(), 16) % len(g_rows)]
+            path = g_folder / row['file']
+            if path.is_file() and digest(path) == row['sha256']:
+                # Give phonk & mystery beds slightly clearer presence under sidechain ducking
+                eff_gain = max(float(gain), 0.085) if profile in ('phonk', 'mystery') else float(gain)
+                return str(path.resolve()), eff_gain, {k: row[k] for k in ('title','mood','origin','permission','sha256')}
     category = decision['classification']['category']
     text = str(highlight.get('transcript', '')).lower()
     mood = 'calm' if category in ('podcast', 'general') else 'energy' if category in ('gaming', 'sports', 'reaction') else 'uplift'
@@ -87,9 +129,6 @@ def select(config, settings, decision, highlight, root=ROOT):
         mood = 'uplift'
     folder = Path(root) / 'assets' / 'music_builtin'
     choices = [r for r in catalog(root) if r['mood'] == mood]
-    # Stable selection across retries, with clip-specific rotation across time/rank.
-    context = config.get('_source_context', {})
-    key = f"{config.get('publishing',{}).get('channel_id','default')}:{context.get('url')}:{highlight.get('start')}:{highlight.get('rank')}"
     if not choices:
         raise ValueError('Built-in music catalogue missing')
     row = choices[int(hashlib.sha256(key.encode()).hexdigest(),16) % len(choices)]
