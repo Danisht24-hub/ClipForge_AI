@@ -340,14 +340,34 @@ class HighlightDetector:
             in self.weights.items()
         ) / total_weight
 
-        # Avoid closing outro chatter beating real highlights, reward strong 2.5s opening hooks, active flow, climax & 24-44s pacing.
-        open_mask = (timestamps >= start) & (timestamps < start + 2.5)
-        if np.any(open_mask):
-            open_energy = float(np.mean(energy[open_mask]))
-            if open_energy >= 0.55:
-                final_score = min(1.0, final_score + 0.04)
-            elif open_energy < 0.22:
-                final_score = max(0.0, final_score - 0.04)
+        final_score = self._apply_retention_bonuses(
+            final_score, start, duration, words, text, timestamps, window_energy, peak_score, energy
+        )
+
+        return {
+            "start": round(float(start), 3),
+            "end": round(float(end), 3),
+            "duration": round(float(duration), 3),
+            "score": round(float(final_score), 4),
+            "word_count": len(words),
+            "transcript": text,
+            "features": {
+                key: round(value, 4)
+                for key, value in features.items()
+            }
+        }
+
+    def _apply_retention_bonuses(self, score, start, duration, words, text, timestamps, window_energy, peak_score, all_energy=None):
+        """Reward hook strength, active vocal momentum, climax endings, and genre fit."""
+        final_score = float(score)
+        if all_energy is not None and len(timestamps):
+            open_mask = (timestamps >= start) & (timestamps < start + 2.5)
+            if np.any(open_mask):
+                open_energy = float(np.mean(all_energy[open_mask]))
+                if open_energy >= 0.55:
+                    final_score = min(1.0, final_score + 0.04)
+                elif open_energy < 0.22:
+                    final_score = max(0.0, final_score - 0.04)
 
         active_ratio = float(np.mean(window_energy >= 0.18))
         if active_ratio < 0.45:
@@ -386,19 +406,7 @@ class HighlightDetector:
             final_score = min(1.0, final_score + 0.04)
         elif duration > 48.0:
             final_score = max(0.0, final_score - 0.05)
-
-        return {
-            "start": round(float(start), 3),
-            "end": round(float(end), 3),
-            "duration": round(float(duration), 3),
-            "score": round(float(final_score), 4),
-            "word_count": len(words),
-            "transcript": text,
-            "features": {
-                key: round(value, 4)
-                for key, value in features.items()
-            }
-        }
+        return float(np.clip(final_score, 0.0, 1.0))
 
     # -------------------------------------
     # Prevent duplicate highlights

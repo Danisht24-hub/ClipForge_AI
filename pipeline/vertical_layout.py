@@ -24,15 +24,45 @@ class VerticalLayout:
                 "background_blur", 25
             )
 
+            sound_profile = str(
+                layout.get("sound_profile")
+                or self.config.get("editing_v12", {}).get("sound_profile")
+                or ""
+            ).strip().lower()
+            if not sound_profile:
+                try:
+                    from pipeline.music_library import resolve_sound_profile
+                    sound_profile = resolve_sound_profile(self.config) or ""
+                except Exception:
+                    sound_profile = ""
+
             brightness = layout.get(
-                "background_brightness", -0.10
+                "background_brightness",
+                -0.14 if sound_profile in ("phonk", "mystery") else -0.10,
             )
-            fg_width = max(2, int(self.width * 1.08) // 2 * 2)
+
+            if sound_profile == "phonk":
+                fg_grade = "eq=contrast=1.12:saturation=0.90:brightness=-0.015,unsharp=5:5:0.50:5:5:0.0"
+                bg_vig = "vignette=PI/4.5"
+                zoom_expr = "1+0.05*exp(-t*2.8)+0.060*pow(max(0\\,sin(PI*t/5.0))\\,2)"
+                bg_sat = "1.05"
+            elif sound_profile == "mystery":
+                fg_grade = "eq=contrast=1.10:saturation=0.86:brightness=-0.02,unsharp=5:5:0.50:5:5:0.0"
+                bg_vig = "vignette=PI/4.2"
+                zoom_expr = "1+0.045*exp(-t*2.8)+0.055*pow(max(0\\,sin(PI*t/4.6))\\,2)"
+                bg_sat = "1.00"
+            else:
+                fg_grade = "eq=contrast=1.08:saturation=1.18:brightness=0.018,unsharp=5:5:0.45:5:5:0.0"
+                bg_vig = "vignette=PI/5.5"
+                zoom_expr = "1+0.06*exp(-t*3.2)+0.050*pow(max(0\\,sin(PI*t/3.8))\\,2)"
+                bg_sat = "1.22"
 
             fg_filter = (
-                f'[fg]scale={fg_width}:{self.height}:force_original_aspect_ratio=decrease:force_divisible_by=2,'
-                f'crop=min(iw\\,{self.width}):min(ih\\,{self.height}):(iw-ow)*(0.5+0.35*sin(2*PI*t/9)):(ih-oh)/2,'
-                'eq=contrast=1.06:saturation=1.14:brightness=0.015,unsharp=5:5:0.45:5:5:0.0,setsar=1[foreground];'
+                f'[fg]scale={self.width}:{self.height}:force_original_aspect_ratio=decrease:force_divisible_by=2,'
+                f'{fg_grade},format=rgba,'
+                f'pad={self.width}:{self.height}:(ow-iw)/2:(oh-ih)/2:color=black@0,'
+                f"scale=w='trunc({self.width}*({zoom_expr})/2)*2':h='trunc({self.height}*({zoom_expr})/2)*2':flags=fast_bilinear:eval=frame,"
+                f'crop={self.width}:{self.height}:(iw-{self.width})/2:(ih-{self.height})/2,setsar=1[foreground];'
             )
 
             if layout.get('fast_background'):
@@ -40,10 +70,10 @@ class VerticalLayout:
                 return (
                     '[0:v]split=2[bg][fg];'
                     f'[bg]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},'
-                    f'gblur=sigma={max(.1,float(blur)/3)},eq=brightness={brightness}:saturation=1.22,'
-                    f'scale={self.width}:{self.height},setsar=1[background];'
+                    f'gblur=sigma={max(.1,float(blur)/3)},eq=brightness={brightness}:saturation={bg_sat},'
+                    f'scale={self.width}:{self.height},{bg_vig},setsar=1[background];'
                     + fg_filter
-                    + '[background][foreground]overlay=(W-w)/2:(H-h)/2[vertical]'
+                    + '[background][foreground]overlay=0:0[vertical]'
                 )
             return (
                 "[0:v]split=2[bg][fg];"
@@ -52,11 +82,11 @@ class VerticalLayout:
                 ":force_original_aspect_ratio=increase,"
                 f"crop={self.width}:{self.height},"
                 f"gblur=sigma={blur},"
-                f"eq=brightness={brightness}:saturation=1.22,"
-                "setsar=1[background];"
+                f"eq=brightness={brightness}:saturation={bg_sat},"
+                f"{bg_vig},setsar=1[background];"
                 + fg_filter
                 + "[background][foreground]"
-                "overlay=(W-w)/2:(H-h)/2"
+                "overlay=0:0"
                 "[vertical]"
             )
 

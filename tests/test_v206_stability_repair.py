@@ -1875,9 +1875,10 @@ class V206FinalAuditTests(unittest.TestCase):
         self.assertGreater(s0, 1.2)
         self.assertLessEqual(s0, 1.4)
 
-        # 3) Dynamic foreground motion/grading in VerticalLayout
+        # 3) Dynamic foreground punch-zoom/vignette/grading in VerticalLayout
         vl_filter = VerticalLayout({"video": {"width": 1080, "height": 1920}, "layout": {"mode": "blurred_background", "fast_background": True}}).build_filter()
-        self.assertIn("sin(2*PI*t/9)", vl_filter)
+        self.assertIn("eval=frame", vl_filter)
+        self.assertIn("vignette=", vl_filter)
         self.assertIn("unsharp=", vl_filter)
 
         # 4) Subtitles power-word pop & Hindi danda split
@@ -2065,6 +2066,30 @@ class V206FinalAuditTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             validate_graph_api_config({'ig_user_id': '123', 'access_token': 'tok', 'public_media_base_url': 'http://localhost'})
+
+        # Verify genre-styled ASS progress bar, hook card, and end CTA
+        from pipeline.subtitles import SubtitleGenerator
+        from pipeline.vertical_layout import VerticalLayout
+        with tempfile.TemporaryDirectory() as td:
+            ass_p = Path(td) / 'phonk.ass'
+            SubtitleGenerator({'max_words': 3, 'sound_profile': 'phonk'}).generate_ass(
+                {'duration': 15.0, 'segments': [{'start': 0.0, 'end': 14.0, 'words': [
+                    {'word': 'Never', 'start': 0.2, 'end': 0.6},
+                    {'word': 'quit', 'start': 0.7, 'end': 1.1},
+                    {'word': 'on', 'start': 1.2, 'end': 1.5},
+                    {'word': 'your', 'start': 1.6, 'end': 1.9},
+                    {'word': 'truth.', 'start': 2.0, 'end': 2.5},
+                    {'word': 'Insane', 'start': 4.0, 'end': 4.5},
+                    {'word': 'discipline.', 'start': 4.6, 'end': 5.2},
+                ]}]},
+                ass_p,
+            )
+            txt = ass_p.read_text(encoding='utf-8')
+            self.assertIn(r'\pos(140,1748)\p1', txt)
+            self.assertIn('SAVE & FOLLOW', txt)
+            self.assertIn('MINDSET', txt)
+        phonk_vf = VerticalLayout({'video': {'width': 1080, 'height': 1920}, 'layout': {'mode': 'blurred_background', 'sound_profile': 'phonk'}}).build_filter()
+        self.assertIn('vignette=PI/4.5', phonk_vf)
 
 
 if __name__ == '__main__':

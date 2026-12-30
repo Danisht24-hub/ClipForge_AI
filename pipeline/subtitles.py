@@ -285,7 +285,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
         events = []
 
-        # Add a crisp 2.5s top-safe-zone hook banner so cold viewers immediately understand the payoff.
+        sound_profile = str(self.config.get("sound_profile") or "").strip().lower()
+        bar_color = "&H002244FF&" if sound_profile == "phonk" else "&H00FFFF55&" if sound_profile == "mystery" else "&H0000FFFF&"
+        accent_power = self.config.get(
+            "emphasis_color",
+            "&H002244FF" if sound_profile == "phonk" else "&H00FFFF55" if sound_profile == "mystery" else "&H0055FF7F",
+        )
+
+        # Add a crisp 2.6s boxed top-safe-zone hook banner so cold viewers immediately understand the payoff.
         hook_line = str(self.config.get("hook_banner") or "").strip()
         if not hook_line and words:
             fillers = {"so", "and", "well", "alright", "okay", "ok", "um", "uh", "like", "yeah", "hey", "guys", "basically", "मतलब", "अरे", "तो", "हम्म"}
@@ -298,10 +305,31 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 hook_line = (hook_line[:35].rsplit(" ", 1)[0] or hook_line[:35]) + "..."
             hook_line = self.format_word(hook_line) if self.config.get("hook_banner") else hook_line.replace("{", "").replace("}", "")
             events.append(
-                f"Dialogue: 1,0:00:00.00,0:00:02.50,Default,,0,0,0,,{{\\an8\\pos(540,260)\\fs56\\b1\\c&H0000FFFF&\\3c&H00000000&\\bord6\\shad3\\fad(0,250)}}{hook_line}"
+                f"Dialogue: 1,0:00:00.00,0:00:02.60,Default,,0,0,0,,{{\\an8\\pos(540,244)\\p1\\1c&H99000000&\\3c{bar_color}\\bord2\\shad0\\fad(0,250)}}m 0 0 l 900 0 l 900 84 l 0 84{{\\p0}}"
+            )
+            events.append(
+                f"Dialogue: 2,0:00:00.00,0:00:02.60,Default,,0,0,0,,{{\\an8\\pos(540,260)\\fs54\\b1\\c{bar_color}\\3c&H00000000&\\bord5\\shad2\\fad(0,250)}}{hook_line}"
             )
 
-        accent_power = self.config.get("emphasis_color", "&H0055FF7F")
+        clip_dur = float(end_time or transcript.get("duration") or 0) - float(start_time or 0)
+        if clip_dur >= 2.0 and words:
+            dur_ms = max(1000, int(round(clip_dur * 1000)))
+            events.append(
+                f"Dialogue: 1,0:00:00.00,{ass_timestamp(clip_dur)},Default,,0,0,0,,"
+                f"{{\\an7\\pos(140,1748)\\p1\\1c&H55FFFFFF&\\bord0\\shad0}}m 0 0 l 800 0 l 800 8 l 0 8{{\\p0}}"
+            )
+            events.append(
+                f"Dialogue: 2,0:00:00.00,{ass_timestamp(clip_dur)},Default,,0,0,0,,"
+                f"{{\\an7\\pos(140,1748)\\p1\\1c{bar_color}\\bord0\\shad0\\fscx1\\fscy100\\t(0,{dur_ms},\\fscx100)}}m 0 0 l 800 0 l 800 8 l 0 8{{\\p0}}"
+            )
+        if clip_dur >= 12.0 and words:
+            cta_start = max(3.0, clip_dur - 2.0)
+            cta_text = "FOLLOW FOR PART 2" if sound_profile == "mystery" else "SAVE & FOLLOW" if sound_profile == "phonk" else "FOLLOW FOR MORE"
+            events.append(
+                f"Dialogue: 2,{ass_timestamp(cta_start)},{ass_timestamp(clip_dur)},Default,,0,0,0,,"
+                f"{{\\an5\\pos(540,1675)\\fs34\\b1\\c&H00FFFFFF&\\3c&H00000000&\\bord4\\shad1\\fad(180,0)}}{cta_text}"
+            )
+
         power_highlight_enabled = self.config.get("power_word_pop", True)
         callout_enabled = self.config.get("reaction_callouts", True)
         last_callout_at = -10.0
@@ -314,19 +342,19 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     callout_label = None
                     callout_color = "&H0000D7FF&"
                     if re.search(r"\b(wait|what|no way|hold on)\b|रुको|क्या|अरे", g_text):
-                        callout_label = "WAIT WHAT?!"
+                        callout_label = "WAIT FOR IT" if sound_profile == "mystery" else "WAIT WHAT?!"
                         callout_color = "&H00FFFF55&"
                     elif re.search(r"\b(crazy|insane|impossible|unbelievable|shocked|omg)\b|पागल|कमाल", g_text):
-                        callout_label = "WILD!!"
-                        callout_color = "&H0055FF7F&"
+                        callout_label = "MINDSET" if sound_profile == "phonk" else "PLOT TWIST" if sound_profile == "mystery" else "WILD!!"
+                        callout_color = "&H002244FF&" if sound_profile == "phonk" else "&H0055FF7F&"
                     elif re.search(r"\b(secret|truth|million|billion|crore|lakh)\b|\d+[%$₹kmbKMB]?|सच|राज़", g_text):
-                        callout_label = "KEY FACT"
+                        callout_label = "TRUTH" if sound_profile == "phonk" else "CLUE" if sound_profile == "mystery" else "KEY FACT"
                         callout_color = "&H0000D7FF&"
                     if callout_label:
                         c_end = min(float(group[-1]["end"]) + 0.35, g_start + 0.95)
                         if c_end > g_start + 0.25:
                             events.append(
-                                f"Dialogue: 1,{ass_timestamp(g_start)},{ass_timestamp(c_end)},Default,,0,0,0,,"
+                                f"Dialogue: 2,{ass_timestamp(g_start)},{ass_timestamp(c_end)},Default,,0,0,0,,"
                                 f"{{\\an5\\pos(540,540)\\fs48\\b1\\c{callout_color}\\3c&H00000000&\\bord5\\shad2"
                                 f"\\fscx85\\fscy85\\t(0,110,\\fscx112\\fscy112)\\t(110,220,\\fscx100\\fscy100)\\fad(30,220)}}{callout_label}"
                             )

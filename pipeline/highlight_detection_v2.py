@@ -184,12 +184,8 @@ class HighlightDetectorV2(HighlightDetector):
             * self.repetition_weight
         )
 
-        final_score = float(
-            np.clip(
-                raw_score - penalty,
-                0,
-                1
-            )
+        final_score = self._apply_retention_bonuses(
+            raw_score - penalty, start, duration, words, text, timestamps, window_energy, peak_score, energy
         )
 
         return {

@@ -370,7 +370,8 @@ def render(config,video_path,transcript,highlight,output_directory):
     # Content must still satisfy the minimum before adding a licensed outro.
     outro,brand=s.get('outro'),s.get('brand')
     opts=c['editing_v12']
-    from pipeline.music_library import select
+    from pipeline.music_library import select, resolve_sound_profile
+    sound_profile = resolve_sound_profile(c, decision)
     track, gain, provenance = None, 0, None
     try:
         track, gain, provenance = select(c,s,decision,highlight)
@@ -379,6 +380,9 @@ def render(config,video_path,transcript,highlight,output_directory):
     for k in ('outro','brand','music'): s.pop(k,None)
     c['creator_job']=s; c.setdefault('layout',{})['mode']=decision['layout']
     c['layout']['adaptive_caption_position']=True
+    if sound_profile:
+        c['layout']['sound_profile'] = sound_profile
+        c['subtitles']['sound_profile'] = sound_profile
     c['subtitles'].update(position_y=1380,position_x=540,font_size=min(92,max(84,int(c['subtitles'].get('font_size',84)))))
     asset=opts.get('watermark')
     if asset:

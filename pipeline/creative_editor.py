@@ -124,7 +124,8 @@ def finish(path,out,settings,video):
     def audio(i,d,label,source):
         prefix=f'[{i}:a]' if has_audio(source) else 'anullsrc=r=48000:cl=stereo,'
         voice_polish = (
-            'highpass=f=85,acompressor=threshold=-20dB:ratio=2.8:attack=12:release=140:makeup=1.5,alimiter=limit=0.96,'
+            'highpass=f=85,bass=g=2:f=110:w=0.6,treble=g=2.5:f=5500:w=0.7,'
+            'acompressor=threshold=-20dB:ratio=2.8:attack=12:release=140:makeup=1.5,alimiter=limit=0.96,'
             if label == 'speech' else ''
         )
         filters.append(prefix+f'aresample=48000,aformat=channel_layouts=stereo,{voice_polish}apad,atrim=duration={d},asetpts=PTS-STARTPTS[{label}]')
