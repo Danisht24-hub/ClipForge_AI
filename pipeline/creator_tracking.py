@@ -80,3 +80,48 @@ def corner_facecam(video_path,start,duration,model=None):
     if np.max(np.abs(values[:,:2]-[cx,cy]))>.06: return None
     rw=min(.45,max(.12,float(fw)*2.5)); rh=min(.55,max(.15,float(fh)*2.5))
     return (float(np.clip(cx-rw/2,0,1-rw)),float(np.clip(cy-rh/2,0,1-rh)),rw,rh)
+
+
+def track_faces_hud(video_path, start, duration, model=None, samples=6):
+    """Return bounded face HUD boxes mapped to normalized 0..1 coordinates for editorial overlays."""
+    try:
+        import cv2
+        import numpy as np
+        create = getattr(getattr(cv2, 'FaceDetectorYN', None), 'create', None) or getattr(cv2, 'FaceDetectorYN_create', None)
+        if not create or duration <= 0:
+            return []
+        choices = sorted(Path('models').rglob('*yunet*.onnx')) if Path('models').is_dir() else []
+        model_path = Path(model) if model else (choices[-1] if choices else None)
+        if model_path is None or not model_path.is_file():
+            return []
+        detector = create(str(model_path), '', (320, 320), .75, .3, 5000)
+        cap = cv2.VideoCapture(str(video_path))
+        results = []
+        try:
+            for t in np.linspace(0.5, max(0.6, duration - 0.5), max(2, min(8, int(samples)))):
+                cap.set(cv2.CAP_PROP_POS_MSEC, (start + float(t)) * 1000)
+                ok, frame = cap.read()
+                if not ok or frame is None:
+                    continue
+                h, w = frame.shape[:2]
+                scale = min(1.0, 480.0 / w)
+                small = cv2.resize(frame, (max(1, round(w * scale)), max(1, round(h * scale))))
+                sh, sw = small.shape[:2]
+                detector.setInputSize((sw, sh))
+                _, faces = detector.detect(small)
+                if faces is None or len(faces) == 0:
+                    continue
+                best = max(faces, key=lambda b: float(b[2] * b[3]))
+                fx, fy, fw, fh = map(float, best[:4])
+                results.append({
+                    't': round(float(t), 2),
+                    'cx': round((fx + fw / 2) / sw, 4),
+                    'cy': round((fy + fh / 2) / sh, 4),
+                    'w': round(min(0.45, max(0.14, (fw / sw) * 1.45)), 4),
+                    'h': round(min(0.65, max(0.20, (fh / sh) * 1.55)), 4),
+                })
+        finally:
+            cap.release()
+        return results
+    except Exception:
+        return []

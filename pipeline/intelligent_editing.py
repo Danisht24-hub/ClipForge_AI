@@ -383,6 +383,14 @@ def render(config,video_path,transcript,highlight,output_directory):
     if sound_profile:
         c['layout']['sound_profile'] = sound_profile
         c['subtitles']['sound_profile'] = sound_profile
+        if sound_profile in ('phonk', 'mystery'):
+            try:
+                from pipeline.creator_tracking import track_faces_hud
+                hud_pts = track_faces_hud(video_path, highlight['start'], highlight['end'] - highlight['start'], c.get('layout', {}).get('yunet_model'))
+                if hud_pts:
+                    c['subtitles']['face_hud_points'] = hud_pts
+            except Exception:
+                pass
     c['subtitles'].update(position_y=1380,position_x=540,font_size=min(92,max(84,int(c['subtitles'].get('font_size',84)))))
     asset=opts.get('watermark')
     if asset:

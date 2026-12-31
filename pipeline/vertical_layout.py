@@ -38,19 +38,26 @@ class VerticalLayout:
 
             brightness = layout.get(
                 "background_brightness",
-                -0.14 if sound_profile in ("phonk", "mystery") else -0.10,
+                -0.42 if sound_profile == "phonk" else -0.34 if sound_profile == "mystery" else -0.10,
             )
 
             if sound_profile == "phonk":
-                fg_grade = "eq=contrast=1.12:saturation=0.90:brightness=-0.015,unsharp=5:5:0.50:5:5:0.0"
-                bg_vig = "vignette=PI/4.5"
-                zoom_expr = "1+0.05*exp(-t*2.8)+0.060*pow(max(0\\,sin(PI*t/5.0))\\,2)"
-                bg_sat = "1.05"
+                # Editorial dark cinema look inspired by @the.figured.out: B&W 0.85s opener + hard multi-cam punch cuts
+                fg_grade = (
+                    "eq=contrast=1.16:saturation=0.72:brightness=-0.02,"
+                    "hue=s=0:enable='between(t\\,0\\,0.85)',unsharp=5:5:0.55:5:5:0.0"
+                )
+                bg_vig = "vignette=PI/4.0"
+                zoom_expr = "1+0.09*gt(mod(t\\,3.8)\\,1.9)"
+                bg_sat = "0.45"
             elif sound_profile == "mystery":
-                fg_grade = "eq=contrast=1.10:saturation=0.86:brightness=-0.02,unsharp=5:5:0.50:5:5:0.0"
+                fg_grade = (
+                    "eq=contrast=1.12:saturation=0.84:brightness=-0.02,"
+                    "hue=s=0:enable='between(t\\,0\\,0.65)',unsharp=5:5:0.50:5:5:0.0"
+                )
                 bg_vig = "vignette=PI/4.2"
-                zoom_expr = "1+0.045*exp(-t*2.8)+0.055*pow(max(0\\,sin(PI*t/4.6))\\,2)"
-                bg_sat = "1.00"
+                zoom_expr = "1+0.07*gt(mod(t\\,4.4)\\,2.2)"
+                bg_sat = "0.55"
             else:
                 fg_grade = "eq=contrast=1.08:saturation=1.18:brightness=0.018,unsharp=5:5:0.45:5:5:0.0"
                 bg_vig = "vignette=PI/5.5"

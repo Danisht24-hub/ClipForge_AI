@@ -45,12 +45,20 @@ def build_ig_caption(item, sound_profile=None):
 
 
 def _export_dir(config, channel_id):
+    explicit_root = config.get('_root')
+    if explicit_root:
+        return Path(explicit_root).resolve() / 'output' / 'instagram_ready' / channel_id
+    pub_db = config.get('publishing', {}).get('database_path')
+    if pub_db:
+        p = Path(pub_db)
+        if p.is_absolute():
+            for parent in p.parents:
+                if (parent / 'workspace.account.json').is_file() or (parent / 'clipforge.py').is_file():
+                    return parent / 'output' / 'instagram_ready' / channel_id
     clips_dir = config.get('paths', {}).get('clips') or config.get('pipeline', {}).get('paths', {}).get('clips')
     if clips_dir:
-        base = Path(clips_dir).resolve().parent / 'instagram_ready' / channel_id
-    else:
-        base = Path('output/instagram_ready') / channel_id
-    return base
+        return Path(clips_dir).resolve().parent / 'instagram_ready' / channel_id
+    return Path('output/instagram_ready') / channel_id
 
 
 def export_ig_ready(config, publishing_metadata):

@@ -2087,9 +2087,13 @@ class V206FinalAuditTests(unittest.TestCase):
             txt = ass_p.read_text(encoding='utf-8')
             self.assertIn(r'\pos(140,1748)\p1', txt)
             self.assertIn('SAVE & FOLLOW', txt)
-            self.assertIn('MINDSET', txt)
+            self.assertIn('INSANE', txt)
+            self.assertIn('&H002626FF&', txt)
+            self.assertIn('x: 540   y: ', txt)
         phonk_vf = VerticalLayout({'video': {'width': 1080, 'height': 1920}, 'layout': {'mode': 'blurred_background', 'sound_profile': 'phonk'}}).build_filter()
-        self.assertIn('vignette=PI/4.5', phonk_vf)
+        self.assertIn('vignette=PI/4.0', phonk_vf)
+        self.assertIn("hue=s=0:enable='between(t\\,0\\,0.85)'", phonk_vf)
+        self.assertIn("gt(mod(t\\,3.8)\\,1.9)", phonk_vf)
 
 
 if __name__ == '__main__':

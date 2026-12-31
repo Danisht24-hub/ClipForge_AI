@@ -286,13 +286,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         events = []
 
         sound_profile = str(self.config.get("sound_profile") or "").strip().lower()
-        bar_color = "&H002244FF&" if sound_profile == "phonk" else "&H00FFFF55&" if sound_profile == "mystery" else "&H0000FFFF&"
+        editorial = sound_profile in ("phonk", "mystery")
+        bar_color = "&H002626FF&" if sound_profile == "phonk" else "&H00FFFF55&" if sound_profile == "mystery" else "&H0000FFFF&"
         accent_power = self.config.get(
             "emphasis_color",
-            "&H002244FF" if sound_profile == "phonk" else "&H00FFFF55" if sound_profile == "mystery" else "&H0055FF7F",
+            "&H002626FF" if sound_profile == "phonk" else "&H00FFFF55" if sound_profile == "mystery" else "&H0055FF7F",
         )
 
-        # Add a crisp 2.6s boxed top-safe-zone hook banner so cold viewers immediately understand the payoff.
+        # Add opening hook typography (dark monochrome editorial split-cover vs boxed pill)
         hook_line = str(self.config.get("hook_banner") or "").strip()
         if not hook_line and words:
             fillers = {"so", "and", "well", "alright", "okay", "ok", "um", "uh", "like", "yeah", "hey", "guys", "basically", "मतलब", "अरे", "तो", "हम्म"}
@@ -304,14 +305,63 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             if len(hook_line) > 38:
                 hook_line = (hook_line[:35].rsplit(" ", 1)[0] or hook_line[:35]) + "..."
             hook_line = self.format_word(hook_line) if self.config.get("hook_banner") else hook_line.replace("{", "").replace("}", "")
-            events.append(
-                f"Dialogue: 1,0:00:00.00,0:00:02.60,Default,,0,0,0,,{{\\an8\\pos(540,244)\\p1\\1c&H99000000&\\3c{bar_color}\\bord2\\shad0\\fad(0,250)}}m 0 0 l 900 0 l 900 84 l 0 84{{\\p0}}"
-            )
-            events.append(
-                f"Dialogue: 2,0:00:00.00,0:00:02.60,Default,,0,0,0,,{{\\an8\\pos(540,260)\\fs54\\b1\\c{bar_color}\\3c&H00000000&\\bord5\\shad2\\fad(0,250)}}{hook_line}"
-            )
+            if editorial:
+                h_parts = hook_line.split()
+                top_part = " ".join(h_parts[:-1]) if len(h_parts) > 1 else ""
+                hero_word = h_parts[-1] if h_parts else hook_line
+                if top_part:
+                    events.append(
+                        f"Dialogue: 2,0:00:00.00,0:00:02.40,Default,,0,0,0,,{{\\an8\\pos(540,260)\\fs52\\b1\\c&H00FFFFFF&\\3c&H00000000&\\bord4\\shad1\\fad(0,220)}}{top_part}"
+                    )
+                    events.append(
+                        f"Dialogue: 2,0:00:00.00,0:00:02.40,Default,,0,0,0,,{{\\an5\\pos(540,385)\\fs108\\b1\\c{bar_color}\\3c&H00000000&\\bord5\\shad2\\fscx85\\fscy85\\t(0,110,\\fscx108\\fscy108)\\t(110,220,\\fscx100\\fscy100)\\fad(0,220)}}{hero_word}"
+                    )
+                else:
+                    events.append(
+                        f"Dialogue: 2,0:00:00.00,0:00:02.40,Default,,0,0,0,,{{\\an8\\pos(540,260)\\fs84\\b1\\c{bar_color}\\3c&H00000000&\\bord5\\shad2}}{hero_word}"
+                    )
+            else:
+                events.append(
+                    f"Dialogue: 1,0:00:00.00,0:00:02.60,Default,,0,0,0,,{{\\an8\\pos(540,244)\\p1\\1c&H99000000&\\3c{bar_color}\\bord2\\shad0\\fad(0,250)}}m 0 0 l 900 0 l 900 84 l 0 84{{\\p0}}"
+                )
+                events.append(
+                    f"Dialogue: 2,0:00:00.00,0:00:02.60,Default,,0,0,0,,{{\\an8\\pos(540,260)\\fs54\\b1\\c{bar_color}\\3c&H00000000&\\bord5\\shad2\\fad(0,250)}}{hook_line}"
+                )
 
         clip_dur = float(end_time or transcript.get("duration") or 0) - float(start_time or 0)
+
+        # Red HUD tracking box + white coordinate overlay for editorial podcast/mystery edits
+        if editorial and clip_dur >= 4.0 and words:
+            hud_pts = self.config.get("face_hud_points") or []
+            if not hud_pts:
+                hud_pts = [{'t': round(min(3.5, clip_dur * 0.25), 2), 'cx': 0.5, 'cy': 0.42, 'w': 0.28, 'h': 0.42}]
+            for idx, pt in enumerate(hud_pts[:4]):
+                t_a = max(0.95, float(pt.get('t', 1.2)) - 0.8)
+                t_b = min(clip_dur - 0.4, t_a + 2.1)
+                if t_b <= t_a + 0.4:
+                    continue
+                bw = max(160, min(420, int(round(float(pt.get('w', 0.28)) * 1080))))
+                bh = max(160, min(420, int(round(float(pt.get('h', 0.42)) * 608))))
+                cx_px = int(round(float(pt.get('cx', 0.5)) * 1080))
+                cy_px = int(round(656 + float(pt.get('cy', 0.42)) * 608))
+                bx = max(40, min(1040 - bw, cx_px - bw // 2))
+                by = max(650, min(1265 - bh, cy_px - bh // 2))
+                hud_color = "&H002626FF&" if sound_profile == "phonk" else "&H00FFFF55&"
+                events.append(
+                    f"Dialogue: 2,{ass_timestamp(t_a)},{ass_timestamp(t_b)},Default,,0,0,0,,"
+                    f"{{\\an7\\pos({bx},{by})\\p1\\1c&HFF000000&\\3c{hud_color}\\bord2\\shad0}}m 0 0 l {bw} 0 l {bw} {bh} l 0 {bh}{{\\p0}}"
+                )
+                events.append(
+                    f"Dialogue: 2,{ass_timestamp(t_a)},{ass_timestamp(t_b)},Default,,0,0,0,,"
+                    f"{{\\an7\\pos({bx},{max(624, by - 28)})\\fs22\\b0\\c&H00FFFFFF&\\3c&H00000000&\\bord2\\shad0}}x: {cx_px}   y: {cy_px}"
+                )
+                if idx == 0:
+                    # Subtle top horizontal hairline + tag
+                    events.append(
+                        f"Dialogue: 2,{ass_timestamp(t_a)},{ass_timestamp(t_b)},Default,,0,0,0,,"
+                        f"{{\\an7\\pos(80,646)\\p1\\1c&H88FFFFFF&\\bord0\\shad0}}m 0 0 l 920 0 l 920 2 l 0 2{{\\p0}}"
+                    )
+
         if clip_dur >= 2.0 and words:
             dur_ms = max(1000, int(round(clip_dur * 1000)))
             events.append(
@@ -338,25 +388,34 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             if callout_enabled and group:
                 g_start = float(group[0]["start"])
                 g_text = " ".join(str(w.get("word", "")) for w in group).lower()
-                if g_start >= 2.8 and g_start - last_callout_at >= 7.0:
+                if g_start >= 2.8 and g_start - last_callout_at >= 6.5:
                     callout_label = None
-                    callout_color = "&H0000D7FF&"
-                    if re.search(r"\b(wait|what|no way|hold on)\b|रुको|क्या|अरे", g_text):
+                    callout_color = "&H002626FF&" if editorial else "&H0000D7FF&"
+                    power_match = re.search(
+                        r"\b(choose|power|money|truth|secret|never|million|billion|crore|lakh|mindset|win|believe|crazy|insane|wait)\b",
+                        g_text,
+                    )
+                    if editorial and power_match:
+                        callout_label = power_match.group(1).upper()
+                        callout_color = "&H002626FF&" if sound_profile == "phonk" else "&H00FFFF55&"
+                    elif re.search(r"\b(wait|what|no way|hold on)\b|रुको|क्या|अरे", g_text):
                         callout_label = "WAIT FOR IT" if sound_profile == "mystery" else "WAIT WHAT?!"
                         callout_color = "&H00FFFF55&"
                     elif re.search(r"\b(crazy|insane|impossible|unbelievable|shocked|omg)\b|पागल|कमाल", g_text):
                         callout_label = "MINDSET" if sound_profile == "phonk" else "PLOT TWIST" if sound_profile == "mystery" else "WILD!!"
-                        callout_color = "&H002244FF&" if sound_profile == "phonk" else "&H0055FF7F&"
+                        callout_color = "&H002626FF&" if sound_profile == "phonk" else "&H0055FF7F&"
                     elif re.search(r"\b(secret|truth|million|billion|crore|lakh)\b|\d+[%$₹kmbKMB]?|सच|राज़", g_text):
                         callout_label = "TRUTH" if sound_profile == "phonk" else "CLUE" if sound_profile == "mystery" else "KEY FACT"
-                        callout_color = "&H0000D7FF&"
+                        callout_color = "&H002626FF&" if sound_profile == "phonk" else "&H0000D7FF&"
                     if callout_label:
-                        c_end = min(float(group[-1]["end"]) + 0.35, g_start + 0.95)
+                        c_end = min(float(group[-1]["end"]) + 0.40, g_start + 1.05)
+                        fs_sz = 114 if editorial else 48
+                        y_pos = 495 if editorial else 540
                         if c_end > g_start + 0.25:
                             events.append(
                                 f"Dialogue: 2,{ass_timestamp(g_start)},{ass_timestamp(c_end)},Default,,0,0,0,,"
-                                f"{{\\an5\\pos(540,540)\\fs48\\b1\\c{callout_color}\\3c&H00000000&\\bord5\\shad2"
-                                f"\\fscx85\\fscy85\\t(0,110,\\fscx112\\fscy112)\\t(110,220,\\fscx100\\fscy100)\\fad(30,220)}}{callout_label}"
+                                f"{{\\an5\\pos(540,{y_pos})\\fs{fs_sz}\\b1\\c{callout_color}\\3c&H00000000&\\bord5\\shad2"
+                                f"\\fscx80\\fscy80\\t(0,95,\\fscx110\\fscy110)\\t(95,190,\\fscx100\\fscy100)\\fad(30,220)}}{callout_label}"
                             )
                             last_callout_at = g_start
 
