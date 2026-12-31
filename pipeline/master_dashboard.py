@@ -211,9 +211,11 @@ class Master:
                 template['editing_v12']={'enabled':True,'pause_uploads':True,'niche':niche,'require_manual_review':False}
                 private_sources=raw.get('private_sources')=='yes'
                 create_profile(self.root,name,cid,template,require_consent=True,private_sources=private_sources); self.refresh(); return f'Created {name}. Read and acknowledge Privacy & data controls before connecting or starting automation. '+('Authorized YouTube-source mode selected.' if private_sources else 'Local-file mode selected; private development profiles can enable authorized YouTube sources in Edit sources.')
-            if action=='stop_all':
+            if action in ('stop_all', 'shutdown_master'):
                 self.desired.clear()
                 for app in self.apps.values(): app.stop()
+                if action == 'shutdown_master':
+                    return 'Master shutting down cleanly; enabled workers stopped.'
                 return 'Stopped master-owned orchestrators. YouTube schedules already confirmed remain active.'
             if action=='start_all':
                 check_isolation(cl.configurations(self.root)); errors=[]
@@ -484,11 +486,13 @@ def serve(root,port=8772,autostart=False):
                 if self.path!='/': return self.reply(403,'Forbidden')
                 if auth is not None and not auth.authenticated(self.headers): return self.reply(401,'Sign in to the workspace first')
                 if self.headers.get('Origin') not in (None,f'http://127.0.0.1:{port}'): return self.reply(403,'Origin rejected')
+                submitted_action=None
                 try:
                     size=int(self.headers.get('Content-Length',0))
                     if not 0<size<=8192: return self.reply(400,'Invalid length')
                     raw={k:v[0] for k,v in parse_qs(self.rfile.read(size).decode(),max_num_fields=12).items()}
                     if not hmac.compare_digest(raw.pop('token',''),master.token): return self.reply(403,'Invalid token')
+                    submitted_action=raw.get('action')
                     message=master.action(raw); ok=True
                 except (ValueError,RuntimeError,OSError,AssertionError) as exc:
                     message='Action refused: '+str(exc)[:250]; ok=False
@@ -497,8 +501,14 @@ def serve(root,port=8772,autostart=False):
                     message='Action failed; check local logs.'; ok=False
                 master.message=message
                 if self.headers.get('X-ClipForge-Action')=='1':
-                    return self.reply(200 if ok else 400,json.dumps({'ok':ok,'message':message}),"application/json; charset=utf-8")
-                self.send_response(303); self.send_header('Location','/'); self.end_headers()
+                    self.reply(200 if ok else 400,json.dumps({'ok':ok,'message':message}),"application/json; charset=utf-8")
+                else:
+                    self.send_response(303); self.send_header('Location','/'); self.end_headers()
+                if ok and submitted_action=='shutdown_master':
+                    def _stop_master():
+                        time.sleep(0.15)
+                        server.shutdown()
+                    threading.Thread(target=_stop_master,daemon=True,name='clipforge-master-shutdown').start()
         try:
             server=ThreadingHTTPServer(('127.0.0.1',port),Handler); master=Master(root,port)
             if autostart and master.workspace_auth is not None:

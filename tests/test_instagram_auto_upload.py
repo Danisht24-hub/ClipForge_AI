@@ -343,6 +343,22 @@ class TestInstagramAutoUpload(unittest.TestCase):
         apply(app, {"action": "disconnect_instagram"})
         self.assertFalse((self.root / "credentials" / "profiles" / "rush" / "ig_token.json").exists())
 
+    def test_07_master_shutdown_action_and_control_restart_syntax(self):
+        import importlib.util
+        import py_compile
+        from pipeline.master_dashboard import Master
+
+        py_compile.compile(str(Path(self.orig_cwd) / "ClipForge_Control.pyw"), doraise=True)
+        pdir = self.root / "data" / "profiles" / "rush"
+        tmpl = _base_config(self.root)
+        create_profile(self.root, "rush", "UC" + "b" * 22, tmpl, require_consent=False, portable_paths=True)
+        m = Master(self.root, port=8991)
+        try:
+            msg = m.action({"action": "shutdown_master", "profile": ""})
+            self.assertIn("shutting down cleanly", msg.lower())
+        finally:
+            m.close()
+
 
 if __name__ == "__main__":
     unittest.main()
