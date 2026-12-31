@@ -73,9 +73,12 @@ def worker_status(app):
     counts={}; processing={}; upcoming=[]; active=None; schedule=None; errors=[]
     now=datetime.now(timezone.utc)
     from pipeline.lifecycle import backlog_status, schedule_zone, utc
+    ig_counts={}
     try:
         with closing(sqlite3.connect(Path(app.queue.database_path).resolve().as_uri()+'?mode=ro',uri=True,timeout=.35)) as con:
             counts=dict(con.execute('SELECT status,COUNT(*) FROM publishing_queue WHERE channel_id=? GROUP BY status',(app.channel,)).fetchall())
+            if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='instagram_uploads'").fetchone():
+                ig_counts=dict(con.execute('SELECT status,COUNT(*) FROM instagram_uploads WHERE channel_id=? GROUP BY status',(app.channel,)).fetchall())
             con.row_factory=sqlite3.Row
             rows=[]
             if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='upload_recovery'").fetchone():
@@ -124,7 +127,8 @@ def worker_status(app):
     except OSError: free_gb=None
     from pipeline.continuous_flow import flow_warnings
     flow=flow_warnings(app,status,counts,processing,active,schedule,services)
-    return {'flow_warnings':flow,'counts':counts,'processing':processing,'active':active,'schedule':schedule,'upcoming':upcoming,'free_gb':free_gb,'errors':errors,'state':status,'heartbeat_seconds':age,'owned':owned,'recorded':recorded,'services':services,'enabled':bool(app.orch.get('enabled')),'uploads_paused':bool(app.config.get('editing_v12',{}).get('pause_uploads',True)),'auto_upload':app.pub.get('auto_upload') is True}
+    ig_cfg=app.config.get('instagram',{}) if isinstance(app.config,dict) else {}
+    return {'flow_warnings':flow,'counts':counts,'ig_counts':ig_counts,'ig_enabled':ig_cfg.get('enabled') is True,'ig_auto_upload':ig_cfg.get('auto_upload') is True,'processing':processing,'active':active,'schedule':schedule,'upcoming':upcoming,'free_gb':free_gb,'errors':errors,'state':status,'heartbeat_seconds':age,'owned':owned,'recorded':recorded,'services':services,'enabled':bool(app.orch.get('enabled')),'uploads_paused':bool(app.config.get('editing_v12',{}).get('pause_uploads',True)),'auto_upload':app.pub.get('auto_upload') is True}
 
 
 CSS += """
@@ -152,7 +156,7 @@ async function refreshStatus(){
    card.querySelector('.cf-heartbeat').textContent='Heartbeat: '+(s.heartbeat_seconds===null?'not recorded':s.heartbeat_seconds+'s ago')+' · '+(s.owned?'master-owned process':'no master-owned process');
    card.querySelector('.cf-services').textContent=Object.entries(s.services).map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' · ')||'No service status recorded';
    const yt=s.youtube_schedule; const box=card.querySelector('.cf-yt-schedule'); if(yt&&box){box.dataset.state=yt.state;box.querySelector('.cf-yt-number').textContent=yt.count===null?'—':(yt.complete?'':'≥')+yt.count;box.querySelector('.cf-yt-note').textContent=(yt.state==='stale'?'Last known · ':yt.state==='partial'?'Partial scan · ':'')+yt.message+(yt.checked_at?' Checked '+new Date(yt.checked_at).toLocaleString('en-IN',{timeZone:'UTC'})+' UTC.':'')+(yt.refreshing?' Refreshing…':'');box.querySelector('.cf-yt-next').textContent=(yt.next_at?'Next: '+yt.next_at+' · ':'')+(yt.processing?'Scheduled but processing on YouTube: '+yt.processing+' · ':'')+(yt.processing_other?'Other YouTube processing: '+yt.processing_other+' · ':'')+(yt.remote_failed?'Remote failed/rejected: '+yt.remote_failed+' · ':'')+(s.schedule?'Local slot coverage: '+s.schedule.confirmed+'/'+s.schedule.target+' · '+s.schedule.open+' open · '+s.schedule.unconfirmed+' unconfirmed':'');const list=box.querySelector('.cf-yt-list');const items=document.createDocumentFragment();for(const row of yt.rows||[]){const line=document.createElement('span');line.textContent=row.at+' — '+row.title+(row.processing?' (processing)':'');items.append(line);}list.replaceChildren(items);if(!list.childNodes.length)list.textContent=yt.count===0&&yt.complete?'No future videos in last scan.':'No verified upcoming list available.';for(const row of yt.remote_attention||[]){const line=document.createElement('span');line.textContent='YouTube · '+row.status+' · '+row.title+' ('+row.id+')';list.append(line);}}
-   const metrics=card.querySelector('.cf-metrics'); metrics.replaceChildren(); for(const [k,v] of Object.entries(s.counts)){const el=document.createElement('span');el.textContent=k.replaceAll('_',' ')+': '+v;metrics.append(el);} if(!metrics.childNodes.length)metrics.textContent=(s.errors||[]).includes('Publishing details unavailable')?'Publishing queue temporarily unavailable':'No clips in this channel yet';
+   const metrics=card.querySelector('.cf-metrics'); metrics.replaceChildren(); for(const [k,v] of Object.entries(s.counts)){const el=document.createElement('span');el.textContent=k.replaceAll('_',' ')+': '+v;metrics.append(el);} for(const [k,v] of Object.entries(s.ig_counts||{})){const el=document.createElement('span');el.textContent='IG '+k.replaceAll('_',' ')+': '+v;metrics.append(el);} if(!metrics.childNodes.length)metrics.textContent=(s.errors||[]).includes('Publishing details unavailable')?'Publishing queue temporarily unavailable':'No clips in this channel yet';
    card.querySelector('.cf-active').textContent=s.active?('Job #'+s.active.id+' · '+s.active.title+' — '+s.active.stage+' · '+s.active.detail):(s.processing.pending||s.processing.retry_wait?'Waiting for next processing job — see flow status':'Idle — no active processing job');
    card.querySelector('.cf-processing').textContent='Processing: '+Object.entries(s.processing).map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' · ')+' | Free disk: '+(s.free_gb===null?'unknown':s.free_gb+' GiB')+(d&&d.shared_media_used_gib!=null?' | Shared media: '+d.shared_media_used_gib+' / '+d.shared_media_budget_gib+' GiB':'');
    card.querySelector('.cf-schedule').textContent=s.schedule?(s.schedule.confirmed+' confirmed / '+s.schedule.target+' eligible slots · '+s.schedule.open+' open · '+s.schedule.unconfirmed+' unconfirmed'):'Scheduling disabled or unavailable';

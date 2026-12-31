@@ -93,10 +93,12 @@ def _create_profile(root, name, channel, template, max_per_day=3, interval_hours
         return str(location.joinpath(*parts))
     cred_client = ('credentials/profiles/' + name + '/client_secrets.json') if portable_paths else str(root/'credentials'/'profiles'/name/'client_secrets.json')
     cred_token = ('credentials/profiles/' + name + '/token.json') if portable_paths else str(root/'credentials'/'profiles'/name/'token.json')
+    ig_token = ('credentials/profiles/' + name + '/ig_token.json') if portable_paths else str(root/'credentials'/'profiles'/name/'ig_token.json')
     config.setdefault('source_monitor',{}).update(enabled=False,sources_file=path('sources.yaml'),database_path=path('database','source_registry.db'))
     config.setdefault('processing',{}).update(enabled=False,auto_enqueue=False,auto_process=False,database_path=path('database','processing_queue.db'),workspace_directory=path('processing'),log_directory=path('logs','processing'),worker_id='worker-'+name)
     config.setdefault('publishing',{}).update(enabled=True,auto_approve=False,auto_upload=False,channel_id=name,database_path=path('database','publishing_queue.db'),storage_directory=path('publishing_store'),worker_lock=path('database','publishing_worker.lock'),log_directory=path('logs'),max_uploads_per_day=max_per_day,upload_interval_hours=interval_hours,privacy_status='private')
     config.setdefault('youtube',{}).update(expected_channel_id=channel,client_secrets=cred_client,token_path=cred_token,privacy_status='private',notify_subscribers=False)
+    config.setdefault('instagram',{}).update(enabled=False,auto_upload=False,pause_uploads=False,max_uploads_per_day=3,upload_interval_hours=4,api_version='v22.0',share_to_feed=True,token_path=ig_token,worker_lock=path('database','instagram_worker.lock'))
     config.setdefault('orchestrator',{}).update(enabled=False,instance_lock=path('database','orchestrator.lock'),state_file=path('database','orchestrator_state.json'),log_directory=path('logs','orchestrator'))
     config['orchestrator'].setdefault('services',{})['publishing_worker']=False
     config.setdefault('ingestion',{})['download_directory']=path('raw')

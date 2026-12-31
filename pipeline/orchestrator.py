@@ -291,6 +291,16 @@ class ClipForgeOrchestrator:
             "enabled": self.config.get("analytics", {}).get("enabled") is True
                        and self.service_settings.get("analytics", False) is True
         }
+        ig_settings = self.config.get("instagram", {})
+        definitions["instagram_worker"] = {
+            "script": "instagram_service.py",
+            "enabled": (
+                ig_settings.get("enabled") is True
+                and ig_settings.get("auto_upload") is True
+                and ig_settings.get("pause_uploads") is not True
+                and self.service_settings.get("instagram_worker", True) is True
+            )
+        }
         for name, definition in definitions.items():
 
             self.services[name] = ManagedService(

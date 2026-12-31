@@ -117,6 +117,7 @@ def resolve_config_paths(root, cfg):
         ('processing', ('database_path', 'workspace_directory', 'log_directory')),
         ('publishing', ('database_path', 'storage_directory', 'worker_lock', 'log_directory')),
         ('youtube', ('client_secrets', 'token_path')),
+        ('instagram', ('token_path', 'worker_lock')),
         ('orchestrator', ('instance_lock', 'state_file', 'log_directory')),
         ('ingestion', ('download_directory',)),
     )
@@ -144,6 +145,7 @@ def migrate_portable_paths(root, *, apply=False):
         ('processing', ('database_path', 'workspace_directory', 'log_directory')),
         ('publishing', ('database_path', 'storage_directory', 'worker_lock', 'log_directory')),
         ('youtube', ('client_secrets', 'token_path')),
+        ('instagram', ('token_path', 'worker_lock')),
         ('orchestrator', ('instance_lock', 'state_file', 'log_directory')),
         ('ingestion', ('download_directory',)),
     )
@@ -187,9 +189,13 @@ def migrate_portable_paths(root, *, apply=False):
 
 
 def lock_paths(root, c):
-    return {local_path(root,c.get('orchestrator',{}).get('instance_lock','database/orchestrator.lock')),
+    locks = {local_path(root,c.get('orchestrator',{}).get('instance_lock','database/orchestrator.lock')),
             local_path(root,c.get('publishing',{}).get('worker_lock','database/publishing_worker.lock')),
             Path(root)/'data'/'shared_processing.lock', Path(root)/'data'/'creator_jobs'/'creator.lock'}
+    ig = c.get('instagram', {}) if isinstance(c, dict) else {}
+    if isinstance(ig, dict) and ig.get('worker_lock'):
+        locks.add(local_path(root, ig['worker_lock']))
+    return locks
 
 
 @contextmanager

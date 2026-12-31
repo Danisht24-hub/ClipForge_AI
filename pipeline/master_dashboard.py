@@ -34,19 +34,29 @@ def profile_configs(root):
 
 
 def check_isolation(configs):
-    used={}; destinations={}
+    used={}; destinations={}; ig_destinations={}
     specs=[('source_monitor','database_path','database/source_registry.db'),('source_monitor','sources_file','sources.yaml'),('processing','database_path','database/processing_queue.db'),('processing','workspace_directory','data/processing'),('publishing','database_path','database/publishing_queue.db'),('publishing','storage_directory','output/publishing_store'),('publishing','worker_lock','database/publishing_worker.lock'),('orchestrator','instance_lock','database/orchestrator.lock'),('orchestrator','state_file','database/orchestrator_state.json'),('youtube','token_path','credentials/token.json')]
     for name,path in configs.items():
-        c=yaml.safe_load(path.read_text(encoding='utf-8-sig')); pub=c.get('publishing',{}); yt=c.get('youtube',{})
+        c=yaml.safe_load(path.read_text(encoding='utf-8-sig')); pub=c.get('publishing',{}); yt=c.get('youtube',{}); ig=c.get('instagram',{})
         if pub.get('channel_id','default')!=name: raise ValueError(f'Profile identity mismatch: {name}')
         cid=yt.get('expected_channel_id')
         if cid:
             if cid in destinations: raise ValueError('Duplicate destination channel across profiles')
             destinations[cid]=name
+        ig_uid=str(ig.get('ig_user_id') or '').strip() if isinstance(ig,dict) and ig.get('enabled') is True else ''
+        if ig_uid:
+            if ig_uid in ig_destinations: raise ValueError('Duplicate destination Instagram account across profiles')
+            ig_destinations[ig_uid]=name
         for group,key,default in specs:
             p=os.path.normcase(str(Path(c.get(group,{}).get(key,default)).resolve()))
             if p in used and used[p]!=name: raise ValueError(f'Shared {group}.{key} across profiles')
             used[p]=name
+        if isinstance(ig, dict):
+            for key in ('token_path', 'worker_lock'):
+                if ig.get(key):
+                    p=os.path.normcase(str(Path(ig[key]).resolve()))
+                    if p in used and used[p]!=name: raise ValueError(f'Shared instagram.{key} across profiles')
+                    used[p]=name
     return True
 
 
@@ -56,7 +66,10 @@ def update_config(app,change):
     with app.control_lock,ExitStack() as stack:
         app._cleanup_exited()
         if app.child or app.original!=app.config_path.read_bytes(): raise ValueError('Stop this profile and refresh its configuration first')
-        for lock in (app.orch.get('instance_lock','database/orchestrator.lock'),app.pub.get('worker_lock','database/publishing_worker.lock'),app.root/'data'/'creator_jobs'/'creator.lock'):
+        locks = [app.orch.get('instance_lock','database/orchestrator.lock'),app.pub.get('worker_lock','database/publishing_worker.lock'),app.root/'data'/'creator_jobs'/'creator.lock']
+        if app.config.get('instagram',{}).get('worker_lock'):
+            locks.append(app.config['instagram']['worker_lock'])
+        for lock in locks:
             stack.enter_context(ApplicationLock(lock))
         c=yaml.safe_load(app.original.decode('utf-8-sig')); change(c); write_yaml(app.config_path,c); refresh(app,c)
 

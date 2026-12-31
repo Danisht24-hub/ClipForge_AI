@@ -372,10 +372,18 @@ class Cleanup:
         clips={c['id']:c for c in self.queue.get_clips() if c['channel_id']==channel and c['status'] in ('uploaded','published')}
         with self.queue.connect() as c:
             done={r[0] for r in c.execute('SELECT queue_id FROM media_cleanup WHERE video_removed=1 AND archive_removed=1')}
+        ig_cfg = self.config.get('instagram', {})
+        ig_active = isinstance(ig_cfg, dict) and ig_cfg.get('enabled') is True and ig_cfg.get('auto_upload') is True
+        ig_ledger = None
+        if ig_active:
+            from pipeline.instagram_publisher import InstagramLedger
+            ig_ledger = InstagramLedger(self.queue.database_path)
         out=[]
         for row in self.recovery.get_states('completed'):
             clip=clips.get(row['queue_id'])
             if not clip or row.get('visibility_hold') or row['queue_id'] in done or row.get('destination_channel_id')!=cid or not row.get('youtube_video_id') or row['youtube_video_id']!=clip.get('youtube_video_id') or row.get('video_hash')!=clip['video_hash']: continue
+            if ig_ledger is not None and ig_ledger.has_active_or_pending_work(channel, queue_id=clip['id'], video_hash=clip['video_hash']):
+                continue
             path=Path(clip['video_path']).absolute()
             if path.resolve()!=path or not path.is_relative_to(self.workspace): continue
             parts=path.relative_to(self.workspace).parts

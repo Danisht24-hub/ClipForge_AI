@@ -193,6 +193,8 @@ def apply(app,raw):
         stack.enter_context(ApplicationLock(app.orch.get('instance_lock','database/orchestrator.lock')))
         stack.enter_context(ApplicationLock(app.root/'data'/'creator_jobs'/'creator.lock'))
         stack.enter_context(ApplicationLock(app.pub.get('worker_lock','database/publishing_worker.lock')))
+        ig_lock = app.config.get('instagram',{}).get('worker_lock')
+        if ig_lock: stack.enter_context(ApplicationLock(ig_lock))
         if getattr(app,'oauth_running',False): raise ValueError('Wait for the local Google authorization window to finish')
         c=copy.deepcopy(app.config); path,sources=current_sources(app); changed_sources=False
         if action=='enable_private_sources':
@@ -244,6 +246,70 @@ def apply(app,raw):
             return f'Verified cleanup finished: {count} clip/archive files and {extra} obsolete source/attempt files removed. Protected and unresolved files retained.'
         elif action=='save_discovery':
             c.setdefault('source_monitor',{})['discover_livestreams']=raw.get('discover_livestreams')=='yes'
+        elif action=='save_instagram':
+            from pipeline.instagram_publisher import (
+                default_ig_token_path, save_ig_credentials, read_ig_credentials,
+                exchange_long_lived_token, sanitize_graph_error
+            )
+            ig_uid=raw.get('ig_user_id','').strip()
+            if not re.fullmatch(r'\d{5,30}',ig_uid):
+                raise ValueError('Instagram User ID must be a numeric Meta Graph IG User ID (5–30 digits).')
+            ig_enabled=raw.get('ig_enabled')=='yes'
+            ig_auto=raw.get('ig_auto_upload')=='yes'
+            ig_paused=raw.get('ig_pause_uploads')=='yes'
+            ig_share=raw.get('ig_share_to_feed')=='yes'
+            ig_daily=bounded(raw,'ig_daily',1,25,3)
+            ig_interval=bounded(raw,'ig_interval',1,168,4)
+            if ig_auto and raw.get('confirm_ig_auto')!='yes':
+                raise ValueError('Confirm automated Instagram Reels publishing authorization first.')
+            ig_cfg=c.setdefault('instagram',{})
+            prof=c.get('publishing',{}).get('channel_id','default')
+            default_tok=('credentials/ig_token.json' if prof=='default' else f'credentials/profiles/{prof}/ig_token.json')
+            default_wlock=('database/instagram_worker.lock' if prof=='default' else f'data/profiles/{prof}/database/instagram_worker.lock')
+            ig_cfg.setdefault('token_path',default_tok)
+            ig_cfg.setdefault('worker_lock',default_wlock)
+            ig_cfg.update(
+                ig_user_id=ig_uid,
+                enabled=ig_enabled,
+                auto_upload=ig_auto,
+                pause_uploads=ig_paused,
+                share_to_feed=ig_share,
+                max_uploads_per_day=ig_daily,
+                upload_interval_hours=ig_interval,
+                api_version=str(ig_cfg.get('api_version') or 'v22.0'),
+            )
+            ig_cfg.pop('access_token',None)
+            tok_input=raw.get('ig_access_token','').strip()
+            app_id=raw.get('ig_app_id','').strip()
+            app_secret=raw.get('ig_app_secret','').strip()
+            if tok_input:
+                if app_id or app_secret:
+                    if not (app_id and app_secret):
+                        raise ValueError('Provide both Meta App ID and App Secret for 60-day token exchange, or leave both blank.')
+                    tok_input=exchange_long_lived_token(app_id,app_secret,tok_input,api_version=ig_cfg['api_version'])['access_token']
+                tok_file=default_ig_token_path(c,root=app.root)
+                save_ig_credentials(tok_file,ig_uid,tok_input,username=ig_cfg.get('account_name',''),api_version=ig_cfg['api_version'])
+            elif ig_enabled:
+                existing_creds=read_ig_credentials(c,root=app.root)
+                if not existing_creds.get('access_token'):
+                    raise ValueError('Paste a Meta Instagram access token to enable Instagram auto-upload.')
+                if existing_creds.get('has_token_file') and existing_creds.get('ig_user_id')!=ig_uid:
+                    save_ig_credentials(default_ig_token_path(c,root=app.root),ig_uid,existing_creds['access_token'],api_version=ig_cfg['api_version'])
+            c.setdefault('orchestrator',{}).setdefault('services',{})['instagram_worker']=bool(ig_enabled and ig_auto and not ig_paused)
+        elif action=='verify_instagram':
+            from pipeline.instagram_publisher import verify_ig_connection
+            res=verify_ig_connection(c,root=app.root)
+            if res.get('username'):
+                c.setdefault('instagram',{})['account_name']=res['username']
+        elif action=='disconnect_instagram':
+            from pipeline.instagram_publisher import default_ig_token_path
+            from pipeline.token_store import acquire_token_lock
+            tok_file=default_ig_token_path(c,root=app.root)
+            if tok_file.exists():
+                with acquire_token_lock(tok_file):
+                    tok_file.unlink(missing_ok=True)
+            c.setdefault('instagram',{}).update(enabled=False,auto_upload=False,account_name='')
+            c.setdefault('orchestrator',{}).setdefault('services',{})['instagram_worker']=False
         elif action=='save_music':
             from pipeline.creator_jobs import CreatorJobs,scoped,AUDIO
             j=CreatorJobs(app.root,app.config_path)
@@ -319,7 +385,9 @@ def apply(app,raw):
             c.setdefault('source_monitor',{})['enabled']=False
             c.setdefault('processing',{}).update(enabled=False,auto_enqueue=False,auto_process=False)
             c.setdefault('publishing',{}).update(auto_upload=False,auto_approve=False)
+            c.setdefault('instagram',{}).update(auto_upload=False,pause_uploads=True)
             c.setdefault('orchestrator',{})['enabled']=False
+            c['orchestrator'].setdefault('services',{})['instagram_worker']=False
             c.setdefault('automation_policy',{}).update(mode='review',public_channel_consent=None)
             c.setdefault('lifecycle',{}).update(schedule=False,schedule_channel=None)
             c.setdefault('youtube',{})['privacy_status']='private'
@@ -360,7 +428,7 @@ def handle(app,handler):
     if not hmac.compare_digest(raw.get('token',''),app.token): raise ValueError('Invalid confirmation token')
     action=raw.get('action','')
     from urllib.parse import urlencode
-    anchors={'save_channel':'destination','oauth':'destination','check_oauth':'destination','enable_private_sources':'sources','save_source':'sources','disable_source':'sources','save_music':'music','save_discovery':'sources','enable_workflow':'workflow','emergency_stop':'workflow','save_lifecycle':'storage','cleanup_now':'storage','backfill':'backfill'}
+    anchors={'save_channel':'destination','oauth':'destination','check_oauth':'destination','save_instagram':'instagram','verify_instagram':'instagram','disconnect_instagram':'instagram','enable_private_sources':'sources','save_source':'sources','disable_source':'sources','save_music':'music','save_discovery':'sources','enable_workflow':'workflow','emergency_stop':'workflow','save_lifecycle':'storage','cleanup_now':'storage','backfill':'backfill'}
     handler.setup_redirect='/automation-setup#'+anchors.get(action,'destination')
     if action=='save_source' and SID.fullmatch(raw.get('source_id','')):
         handler.setup_redirect='/automation-setup?'+urlencode({'edit':raw['source_id']})+'#sources'
@@ -443,4 +511,41 @@ def page(app,query=None):
             source_section='<section id="sources"><h2>2 · Sources</h2><p>This profile was enrolled in local-file-only mode. That mode disables channel monitoring, URL input and backfill. The original authorized YouTube-source workflow is available in this private development installation.</p>'+form('enable_private_sources','<label><input type="checkbox" name="confirm_private_sources" value="yes" required> I have rights and applicable platform permission for automated acquisition and reuse; I understand this development mode is not a public-release approval.</label>'+button('Enable authorized YouTube sources'))+'<small>Stop the profile and acknowledge the privacy notice first. This restores source controls with the workflow stopped and uploads paused. Existing destination, publishing mode, rates, schedules, files, queues and tokens stay intact. Add sources, enable the workflow and resume explicitly.</small><p><a href="/studio">Import local video in Creator Studio</a></p></section>'
     else:
         source_section=source_section.replace('Add multiple authorized sources with unique IDs.','Paste a YouTube channel link or @handle; channel ID and name can be generated automatically. Add multiple authorized sources with unique IDs.')
-    return f'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Automation setup</title><style>:root{{color-scheme:dark}}body{{font:15px system-ui;background:#0a101c;color:#e7edf8;max-width:1100px;margin:auto;padding:24px}}section{{background:#142035;border:1px solid #30445e;padding:20px;border-radius:12px;margin:16px 0}}label{{display:block;margin:10px 0}}input,select,button{{font:inherit;padding:8px;border:1px solid #536987;border-radius:6px;background:#0e192a;color:#fff}}input:not([type=checkbox]),select{{display:block;width:min(95%,540px)}}button{{background:#245e70;cursor:pointer}}section>form{{max-width:100%}}#destination>form:first-of-type,#sources>form:last-of-type,#storage>form:first-of-type,#music>form{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:6px 22px;align-items:end}}#destination>form:first-of-type>button,#sources>form:last-of-type>button,#storage>form:first-of-type>button,#music>form>button{{justify-self:start}}#sources>form:last-of-type>small{{grid-column:1/-1}}input:not([type=checkbox]),select{{width:100%;max-width:100%}}#sources table{{margin:16px 0}}#sources form{{display:inline-block}}#sources>form{{display:block}}#sources td form{{margin:3px}}a{{color:#8dc8ff}}td{{padding:8px}}table{{width:100%}}small{{color:#a7b9cf}}</style><body><h1>Automation &amp; channel management</h1><nav><a href="/">Dashboard</a> · <a href="/studio">Creator Studio</a> · <a href="/automation-setup">Refresh</a></nav><p class="cf-notice" role="status">{e(getattr(app,'setup_message',''))}</p><section id="destination"><h2>1 · Publishing destination</h2><p>Active profile: {e(app.channel)}. The channel ID is locked once saved to protect existing queue ownership. Public mode publishes eligible clips directly to YouTube; check your existing approved queue first.</p>{channel}<p>OAuth: {e(connection_status(app)['message'])}</p>{form('check_oauth',button('Check saved connection'))}{form('oauth',button('Connect / verify YouTube account'))}<small>New channels reuse the valid desktop OAuth client from <code>credentials/client_secrets.json</code> in this installation when you click Connect, if their own client file is missing. Each channel must authorize separately; tokens are never copied. For a first-time installation, save the Desktop app JSON there or at <code>{e(yt.get("client_secrets","credentials/client_secrets.json"))}</code>. The local consent flow opens in your browser. No secrets are shown here.</small></section>{source_section}{music_section}<section id="workflow"><h2>3 · Activate automation</h2><p>Review: generate and queue only. Approved private: upload approved clips privately. Automatic private: newly handed-off authorized clips are auto-approved; duplicates still require review. Automatic public: eligible clips are uploaded publicly without per-clip approval; duplicate review and authorization gates remain active.</p>{form('enable_workflow','<label><input type="checkbox" name="confirm_start" value="yes"> Enable configured monitoring and processing.</label>'+button('Enable workflow'))}<p>After enabling, use the main dashboard Start button. Initial monitoring establishes a baseline; only new eligible videos are processed automatically. Use Historical content backfill to queue eligible existing videos.</p>{form('emergency_stop',button('Emergency stop &amp; disable automation'))}<small>Stops the dashboard-owned process and disables future work. Stop independently launched Task Scheduler instances separately.</small></section>{storage_section}{backfill_section}</body></html>'''
+    return f'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Automation setup</title><style>:root{{color-scheme:dark}}body{{font:15px system-ui;background:#0a101c;color:#e7edf8;max-width:1100px;margin:auto;padding:24px}}section{{background:#142035;border:1px solid #30445e;padding:20px;border-radius:12px;margin:16px 0}}label{{display:block;margin:10px 0}}input,select,button{{font:inherit;padding:8px;border:1px solid #536987;border-radius:6px;background:#0e192a;color:#fff}}input:not([type=checkbox]),select{{display:block;width:min(95%,540px)}}button{{background:#245e70;cursor:pointer}}section>form{{max-width:100%}}#destination>form:first-of-type,#instagram>form:first-of-type,#sources>form:last-of-type,#storage>form:first-of-type,#music>form{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:6px 22px;align-items:end}}#destination>form:first-of-type>button,#instagram>form:first-of-type>button,#sources>form:last-of-type>button,#storage>form:first-of-type>button,#music>form>button{{justify-self:start}}#sources>form:last-of-type>small{{grid-column:1/-1}}input:not([type=checkbox]),select{{width:100%;max-width:100%}}#sources table{{margin:16px 0}}#sources form{{display:inline-block}}#sources>form{{display:block}}#sources td form{{margin:3px}}a{{color:#8dc8ff}}td{{padding:8px}}table{{width:100%}}small{{color:#a7b9cf}}</style><body><h1>Automation &amp; channel management</h1><nav><a href="/">Dashboard</a> · <a href="/studio">Creator Studio</a> · <a href="/automation-setup">Refresh</a></nav><p class="cf-notice" role="status">{e(getattr(app,'setup_message',''))}</p><section id="destination"><h2>1 · Publishing destination</h2><p>Active profile: {e(app.channel)}. The channel ID is locked once saved to protect existing queue ownership. Public mode publishes eligible clips directly to YouTube; check your existing approved queue first.</p>{channel}<p>OAuth: {e(connection_status(app)['message'])}</p>{form('check_oauth',button('Check saved connection'))}{form('oauth',button('Connect / verify YouTube account'))}<small>New channels reuse the valid desktop OAuth client from <code>credentials/client_secrets.json</code> in this installation when you click Connect, if their own client file is missing. Each channel must authorize separately; tokens are never copied. For a first-time installation, save the Desktop app JSON there or at <code>{e(yt.get("client_secrets","credentials/client_secrets.json"))}</code>. The local consent flow opens in your browser. No secrets are shown here.</small></section>{_instagram_section(app,form,inp,button,e)}{source_section}{music_section}<section id="workflow"><h2>3 · Activate automation</h2><p>Review: generate and queue only. Approved private: upload approved clips privately. Automatic private: newly handed-off authorized clips are auto-approved; duplicates still require review. Automatic public: eligible clips are uploaded publicly without per-clip approval; duplicate review and authorization gates remain active.</p>{form('enable_workflow','<label><input type="checkbox" name="confirm_start" value="yes"> Enable configured monitoring and processing.</label>'+button('Enable workflow'))}<p>After enabling, use the main dashboard Start button. Initial monitoring establishes a baseline; only new eligible videos are processed automatically. Use Historical content backfill to queue eligible existing videos.</p>{form('emergency_stop',button('Emergency stop &amp; disable automation'))}<small>Stops the dashboard-owned process and disables future work. Stop independently launched Task Scheduler instances separately.</small></section>{storage_section}{backfill_section}</body></html>'''
+
+
+def _instagram_section(app,form,inp,button,e):
+    from pipeline.instagram_publisher import ig_connection_summary, InstagramLedger
+    ig=app.config.get('instagram',{})
+    info=ig_connection_summary(app.config,root=app.root)
+    try: ledger_summary=InstagramLedger(app.queue.database_path).summary(app.channel)
+    except Exception: ledger_summary={'counts':{},'recent':[]}
+    counts_txt=' · '.join(f"{k.replace('_',' ')}: {v}" for k,v in ledger_summary.get('counts',{}).items()) or 'No IG uploads recorded yet'
+    ig_form=form('save_instagram',
+        inp('ig_user_id','Instagram Business/Creator User ID (numeric)',ig.get('ig_user_id',''),attrs='placeholder="17841400000000000" required')
+        +inp('ig_access_token','Meta Graph Access Token (leave blank to keep saved token)','','password','autocomplete="off" placeholder="EAAG..."')
+        +inp('ig_app_id','Optional Meta App ID (for 60-day token exchange)','','text','autocomplete="off"')
+        +inp('ig_app_secret','Optional Meta App Secret (never saved to disk)','','password','autocomplete="off"')
+        +inp('ig_daily','Instagram daily Reels limit (1–25)',ig.get('max_uploads_per_day',3),'number','min="1" max="25" required')
+        +inp('ig_interval','Minimum hours between IG Reels',ig.get('upload_interval_hours',4),'number','min="1" max="168" required')
+        +f'<label><input type="checkbox" name="ig_share_to_feed" value="yes" {"checked" if ig.get("share_to_feed",True) is not False else ""}> Share Reels to Instagram profile grid</label>'
+        +f'<label><input type="checkbox" name="ig_enabled" value="yes" {"checked" if ig.get("enabled") is True else ""}> Enable Instagram Reels target for this profile</label>'
+        +f'<label><input type="checkbox" name="ig_auto_upload" value="yes" {"checked" if ig.get("auto_upload") is True else ""}> Enable independent Instagram auto-upload worker</label>'
+        +f'<label><input type="checkbox" name="ig_pause_uploads" value="yes" {"checked" if ig.get("pause_uploads") is True else ""}> Pause Instagram uploads temporarily</label>'
+        +'<label><input type="checkbox" name="confirm_ig_auto" value="yes"> I authorize automated Reels uploads to this Instagram Professional account via official Meta Graph API.</label>'
+        +button('Save Instagram settings'))
+    recent_rows=''.join(
+        f"<tr><td>{e(r.get('clip_id'))}</td><td>{e(r.get('status'))}</td><td>{e(r.get('ig_media_id') or '—')}</td><td>{e(r.get('last_error') or '—')}</td></tr>"
+        for r in ledger_summary.get('recent',[])[:8]
+    )
+    recent_tbl=(f'<table><tr><th>Clip</th><th>Status</th><th>IG Media ID</th><th>Note</th></tr>{recent_rows}</table>' if recent_rows else '')
+    return (
+        f'<section id="instagram"><h2>1b · Instagram Reels auto-upload (Official Meta Graph API)</h2>'
+        f'<p>Status: <strong>{e(info["message"])}</strong> · Queue stats: {e(counts_txt)}</p>'
+        f'<small>Runs on its own daily Reels schedule independently of YouTube limits. Uses Meta direct local upload (<code>rupload.facebook.com</code>) — no paid server needed. Requires an Instagram Professional account linked to a Facebook Page + a free Meta Developer App in Development Mode. Tokens are encrypted at rest and never exposed in HTML.</small>'
+        +ig_form
+        +form('verify_instagram',button('Verify Instagram connection'))
+        +form('disconnect_instagram',button('Remove saved Instagram token'))
+        +recent_tbl
+        +'</section>'
+    )
