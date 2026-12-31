@@ -3,18 +3,26 @@ import math
 from pathlib import Path
 from pipeline.smart_reframe import ReframePlan
 
+def _find_yunet_model(model=None):
+    if model:
+        p = Path(model)
+        return p if p.is_file() else None
+    repo_models = Path(__file__).resolve().parents[1] / 'models'
+    for base in (Path('models'), repo_models):
+        if base.is_dir():
+            choices = sorted(base.rglob('*yunet*.onnx'))
+            if choices:
+                return choices[-1]
+    return None
+
+
 def yunet_plan(video_path,start,duration,target_width,target_height,model=None):
     import cv2
     import numpy as np
     create=getattr(getattr(cv2,'FaceDetectorYN',None),'create',None) or getattr(cv2,'FaceDetectorYN_create',None)
     if create is None: return None
-    if model:
-        model=Path(model)
-        if not model.is_file(): return None
-    else:
-        choices=sorted(Path('models').rglob('*yunet*.onnx')) if Path('models').is_dir() else []
-        if not choices: return None
-        model=choices[-1]
+    model = _find_yunet_model(model)
+    if model is None: return None
     if duration<=0: return None
     detector=create(str(model),'',(320,320),.75,.3,5000)
     cap=cv2.VideoCapture(str(video_path)); points=[]; readable=0; ambiguous=0
@@ -53,9 +61,8 @@ def corner_facecam(video_path,start,duration,model=None):
     import numpy as np
     create=getattr(getattr(cv2,'FaceDetectorYN',None),'create',None) or getattr(cv2,'FaceDetectorYN_create',None)
     if not create or duration<=0: return None
-    choices=sorted(Path('models').rglob('*yunet*.onnx')) if Path('models').is_dir() else []
-    model=Path(model) if model else (choices[-1] if choices else None)
-    if model is None or not model.is_file(): return None
+    model = _find_yunet_model(model)
+    if model is None: return None
     detector=create(str(model),'',(320,320),.80,.3,5000)
     cap=cv2.VideoCapture(str(video_path)); points=[]; readable=0
     try:
@@ -90,11 +97,10 @@ def track_faces_hud(video_path, start, duration, model=None, samples=6):
         create = getattr(getattr(cv2, 'FaceDetectorYN', None), 'create', None) or getattr(cv2, 'FaceDetectorYN_create', None)
         if not create or duration <= 0:
             return []
-        choices = sorted(Path('models').rglob('*yunet*.onnx')) if Path('models').is_dir() else []
-        model_path = Path(model) if model else (choices[-1] if choices else None)
-        if model_path is None or not model_path.is_file():
+        model_path = _find_yunet_model(model)
+        if model_path is None:
             return []
-        detector = create(str(model_path), '', (320, 320), .75, .3, 5000)
+        detector = create(str(model_path), '', (320, 320), .58, .3, 5000)
         cap = cv2.VideoCapture(str(video_path))
         results = []
         try:

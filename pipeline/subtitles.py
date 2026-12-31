@@ -291,7 +291,7 @@ WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,{font},{font_size},{primary},{highlight},{outline},&H80000000,{bold},0,0,0,100,100,0,0,1,{outline_width},{shadow},5,40,40,40,1
+Style: Default,{font},{font_size},{primary},{highlight},{outline},&H80000000,{bold},0,0,0,100,100,0,0,1,{outline_width},{shadow},5,70,70,40,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -384,14 +384,21 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
         clip_dur = float(end_time or transcript.get("duration") or 0) - float(start_time or 0)
 
-        # Subject tracking overlays: Podcast uses crimson box; Mystery uses 4-corner tactical reticle brackets
-        if edit_style in ("podcast", "mystery") and clip_dur >= 4.0 and words:
-            hud_pts = self.config.get("face_hud_points") or []
-            if not hud_pts:
-                hud_pts = [{'t': round(min(3.5, clip_dur * 0.25), 2), 'cx': 0.5, 'cy': 0.42, 'w': 0.28, 'h': 0.42}]
-            for idx, pt in enumerate(hud_pts[:4]):
-                t_a = max(0.95, float(pt.get('t', 1.2)) - 0.8)
-                t_b = min(clip_dur - 0.4, t_a + 2.1)
+        # Subject tracking overlays (drawn ONLY when real face detections exist, sequential non-overlapping slots)
+        hud_pts = self.config.get("face_hud_points") or []
+        if edit_style in ("podcast", "mystery") and clip_dur >= 4.0 and words and hud_pts:
+            # Keep distinct non-overlapping windows spaced >= 3.0s apart
+            filtered_pts = []
+            for pt in hud_pts:
+                pt_t = max(0.95, float(pt.get('t', 1.2)))
+                if not filtered_pts or (pt_t - filtered_pts[-1][0] >= 3.0):
+                    filtered_pts.append((pt_t, pt))
+                if len(filtered_pts) >= 4:
+                    break
+            for idx, (pt_t, pt) in enumerate(filtered_pts):
+                t_a = pt_t
+                next_t = filtered_pts[idx + 1][0] if idx + 1 < len(filtered_pts) else clip_dur - 0.4
+                t_b = min(clip_dur - 0.4, next_t - 0.05, t_a + 2.2)
                 if t_b <= t_a + 0.4:
                     continue
                 bw = max(160, min(420, int(round(float(pt.get('w', 0.28)) * 1080))))
@@ -401,9 +408,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 bx = max(40, min(1040 - bw, cx_px - bw // 2))
                 by = max(650, min(1265 - bh, cy_px - bh // 2))
                 if edit_style == "podcast":
+                    # Hollow 4-stroke perimeter (never fills interior white across libass versions)
+                    t_px = 3
                     events.append(
                         f"Dialogue: 2,{ass_timestamp(t_a)},{ass_timestamp(t_b)},Default,,0,0,0,,"
-                        f"{{\\an7\\pos({bx},{by})\\p1\\1c&HFF000000&\\3c&H002626FF&\\bord2\\shad0}}m 0 0 l {bw} 0 l {bw} {bh} l 0 {bh}{{\\p0}}"
+                        f"{{\\an7\\pos({bx},{by})\\p1\\1c&H002626FF&\\bord0\\shad0}}"
+                        f"m 0 0 l {bw} 0 l {bw} {t_px} l 0 {t_px} "
+                        f"m 0 {bh-t_px} l {bw} {bh-t_px} l {bw} {bh} l 0 {bh} "
+                        f"m 0 0 l {t_px} 0 l {t_px} {bh} l 0 {bh} "
+                        f"m {bw-t_px} 0 l {bw} 0 l {bw} {bh} l {bw-t_px} {bh}{{\\p0}}"
                     )
                     events.append(
                         f"Dialogue: 2,{ass_timestamp(t_a)},{ass_timestamp(t_b)},Default,,0,0,0,,"

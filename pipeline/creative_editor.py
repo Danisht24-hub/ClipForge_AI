@@ -155,7 +155,7 @@ def finish(path,out,settings,video):
     extra_audio = sfx_labels + meme_audio_labels
     if music:
         filters.append(f'[{mi}:a]aresample=48000,aformat=channel_layouts=stereo,volume={gain},atrim=duration={dur},afade=t=in:d=0.5,afade=t=out:st={max(0,dur-.7)}:d=0.7,asetpts=PTS-STARTPTS[music]')
-        filters.extend(['[speech]asplit=2[voice][key]','[music][key]sidechaincompress=threshold=0.025:ratio=6:attack=20:release=300[ducked]'])
+        filters.extend(['[speech]asplit=2[voice][key]','[music][key]sidechaincompress=threshold=0.045:ratio=2.4:attack=15:release=200[ducked]'])
         inputs_mix = '[voice][ducked]' + ''.join(extra_audio)
         filters.append(f'{inputs_mix}amix=inputs={2 + len(extra_audio)}:duration=first:normalize=0,alimiter=limit=0.95[mixed]')
         a='mixed'

@@ -13,6 +13,60 @@ from pathlib import Path
 
 AUTO = '__auto__'
 ROOT = Path(__file__).resolve().parents[1]
+MUSIC_EXTS = {'.mp3', '.wav', '.m4a', '.ogg', '.flac'}
+
+
+def _resolve_music_root(config, root=ROOT):
+    explicit = config.get('_root')
+    if explicit:
+        return Path(explicit)
+    pub_db = config.get('publishing', {}).get('database_path')
+    if pub_db:
+        p = Path(pub_db)
+        if p.is_absolute():
+            for parent in p.parents:
+                if (parent / 'data').is_dir() or (parent / 'pipeline').is_dir():
+                    return parent
+    return Path(root)
+
+
+def _user_genre_tracks(config, profile, edit_style, root=ROOT):
+    base = _resolve_music_root(config, root)
+    cid = str(config.get('publishing', {}).get('channel_id', 'default'))
+    builtin_names = {r['file'] for r in catalog(root)}
+    subfolders = []
+    for tag in (profile, edit_style):
+        if tag and tag not in subfolders:
+            subfolders.append(tag)
+    candidates = []
+    if re.fullmatch(r'[A-Za-z0-9_-]{1,64}', cid):
+        candidates.append(base / 'data' / 'creator_assets' / cid / 'music')
+    for sub in subfolders:
+        candidates.append(base / 'data' / 'music_user' / sub)
+        if Path(root) == ROOT and base != ROOT and not config.get('_root'):
+            candidates.append(ROOT / 'data' / 'music_user' / sub)
+    seen = set()
+    tracks = []
+    for d in candidates:
+        try:
+            rd = d.resolve()
+        except OSError:
+            continue
+        if not rd.is_dir() or rd in seen:
+            continue
+        seen.add(rd)
+        for p in sorted(rd.iterdir()):
+            if p.is_symlink() or not p.is_file() or p.suffix.lower() not in MUSIC_EXTS:
+                continue
+            if p.name in builtin_names or p.name.endswith('_original.wav'):
+                continue
+            try:
+                rp = p.resolve()
+                if rp.is_relative_to(rd) and rp.stat().st_size > 8192:
+                    tracks.append(rp)
+            except OSError:
+                continue
+    return tracks
 
 
 def catalog(root=ROOT):
@@ -154,6 +208,20 @@ def select(config, settings, decision, highlight, root=ROOT):
     context = config.get('_source_context', {})
     key = f"{config.get('publishing',{}).get('channel_id','default')}:{context.get('url')}:{highlight.get('start')}:{highlight.get('rank')}"
     profile = resolve_sound_profile(config, decision)
+    edit_style = resolve_edit_style(config, decision)
+    if profile or opts.get('edit_style'):
+        eff_floor = 0.19 if (profile == 'phonk' or edit_style in ('podcast', 'sports')) else 0.16
+        eff_gain = min(0.28, max(float(gain), eff_floor))
+        user_tracks = _user_genre_tracks(config, profile, edit_style, root=root)
+        if user_tracks:
+            chosen = user_tracks[int(hashlib.sha256(key.encode()).hexdigest(), 16) % len(user_tracks)]
+            return str(chosen), eff_gain, {
+                'title': chosen.stem.replace('_', ' ').title(),
+                'mood': profile or edit_style,
+                'origin': 'User / Royalty-free genre track',
+                'permission': 'Verified local or royalty-free genre audio asset',
+                'sha256': digest(chosen),
+            }
     if profile:
         g_rows = [r for r in genre_catalog(root) if r['mood'] == profile]
         g_folder = Path(root) / 'assets' / 'music_genres'
@@ -164,8 +232,8 @@ def select(config, settings, decision, highlight, root=ROOT):
             row = g_rows[int(hashlib.sha256(key.encode()).hexdigest(), 16) % len(g_rows)]
             path = g_folder / row['file']
             if path.is_file() and digest(path) == row['sha256']:
-                # Give phonk & mystery beds slightly clearer presence under sidechain ducking
-                eff_gain = max(float(gain), 0.085) if profile in ('phonk', 'mystery') else float(gain)
+                eff_floor = 0.19 if profile == 'phonk' else 0.16
+                eff_gain = min(0.28, max(float(gain), eff_floor))
                 return str(path.resolve()), eff_gain, {k: row[k] for k in ('title','mood','origin','permission','sha256')}
     category = decision['classification']['category']
     text = str(highlight.get('transcript', '')).lower()

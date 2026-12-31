@@ -2036,9 +2036,17 @@ class V206FinalAuditTests(unittest.TestCase):
             self.assertEqual(meta['mood'], exp_profile)
             self.assertTrue(Path(track_path).is_file())
             if exp_profile in ('phonk', 'mystery'):
-                self.assertGreaterEqual(eff_gain, 0.085)
+                self.assertGreaterEqual(eff_gain, 0.16)
             cues = select_cues(cfg, hl, {'segments': [{'start': 8.0, 'end': 12.0, 'text': 'Wait look!'}]}, 25.0, root=ROOT)
             self.assertGreaterEqual(len(cues), 2)
+
+        from pipeline.meme_library import select_memes
+        with tempfile.TemporaryDirectory() as td_pod:
+            m_dir = Path(td_pod) / 'data' / 'memes_user'
+            m_dir.mkdir(parents=True)
+            subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'smptebars=size=320x180:rate=5:duration=2', '-f', 'lavfi', '-i', 'sine=frequency=500:sample_rate=44100:duration=2', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(m_dir / 'Boom Roasted.mp4')], check=True)
+            pod_meme_cfg = {'_root': td_pod, 'publishing': {'channel_id': 'clippod_t'}, 'editing_v12': {'sound_profile': 'phonk', 'memes_enabled': True}}
+            self.assertEqual(select_memes(pod_meme_cfg, {'start': 0.0, 'end': 18.0, 'transcript': 'roasted'}, {'segments': [{'start': 4.0, 'end': 7.5, 'text': 'He got roasted!'}]}, 18.0, root=Path(td_pod)), [])
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -2088,18 +2096,24 @@ class V206FinalAuditTests(unittest.TestCase):
             {'word': 'roasted.', 'start': 5.1, 'end': 5.6},
         ]}]}
         with tempfile.TemporaryDirectory() as td:
+            # Podcast without face detections emits NO empty fallback white/red center box
+            pod_no_face = Path(td) / 'podcast_noface.ass'
+            SubtitleGenerator({'max_words': 3, 'edit_style': 'podcast', 'channel_handle': '@ClipPod_Sample'}).generate_ass(sample_tr, pod_no_face)
+            self.assertNotIn('x: 540   y: ', pod_no_face.read_text(encoding='utf-8'))
+
             pod_ass = Path(td) / 'podcast.ass'
-            SubtitleGenerator({'max_words': 3, 'edit_style': 'podcast', 'channel_handle': '@ClipPod_Sample'}).generate_ass(sample_tr, pod_ass)
+            SubtitleGenerator({'max_words': 3, 'edit_style': 'podcast', 'channel_handle': '@ClipPod_Sample', 'face_hud_points': [{'t': 3.5, 'cx': 0.5, 'cy': 0.42, 'w': 0.28, 'h': 0.42}]}).generate_ass(sample_tr, pod_ass)
             pod_txt = pod_ass.read_text(encoding='utf-8')
             self.assertIn(r'\pos(140,1748)\p1', pod_txt)
             self.assertIn('SAVE & FOLLOW', pod_txt)
             self.assertIn('@ClipPod_Sample', pod_txt)
             self.assertIn('SECRET', pod_txt)
             self.assertIn('&H002626FF&', pod_txt)
+            self.assertNotIn('&HFF000000&', pod_txt)
             self.assertIn('x: 540   y: ', pod_txt)
 
             mys_ass = Path(td) / 'mystery.ass'
-            SubtitleGenerator({'max_words': 3, 'edit_style': 'mystery', 'channel_handle': '@ClipIRL_Sample'}).generate_ass(sample_tr, mys_ass)
+            SubtitleGenerator({'max_words': 3, 'edit_style': 'mystery', 'channel_handle': '@ClipIRL_Sample', 'face_hud_points': [{'t': 3.5, 'cx': 0.5, 'cy': 0.42, 'w': 0.28, 'h': 0.42}]}).generate_ass(sample_tr, mys_ass)
             mys_txt = mys_ass.read_text(encoding='utf-8')
             self.assertIn('[ REC ]', mys_txt)
             self.assertIn('LOC // x:540 y:', mys_txt)

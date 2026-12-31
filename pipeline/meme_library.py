@@ -228,6 +228,9 @@ def select_memes(config, highlight, transcript, duration, root=ROOT):
     from pipeline.music_library import resolve_sound_profile, resolve_edit_style
     sound_profile = resolve_sound_profile(config)
     edit_style = resolve_edit_style(config)
+    # Podcasts stay clean editorial cinema without meme video cutaways unless explicitly forced.
+    if edit_style == 'podcast' and opts.get('force_memes_in_podcast') is not True:
+        return []
     genre_cat_order = {
         'comedy': ('laugh_funny', 'roast_savage', 'shock_wtf', 'cringe_ew', 'money_deal', 'hype_win', 'sad_fail_rage', 'chill_focus'),
         'podcast': ('hype_win', 'money_deal', 'roast_savage', 'chill_focus', 'shock_wtf', 'sad_fail_rage'),

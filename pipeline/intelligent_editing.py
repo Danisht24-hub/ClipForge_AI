@@ -397,7 +397,7 @@ def render(config,video_path,transcript,highlight,output_directory):
                 c['subtitles']['face_hud_points'] = hud_pts
         except Exception:
             pass
-    c['subtitles'].update(position_y=1380,position_x=540,font_size=min(92,max(84,int(c['subtitles'].get('font_size',84)))))
+    c['subtitles'].update(position_y=1380,position_x=540,font_size=min(78,max(72,int(c['subtitles'].get('font_size',76)))))
     # Select memes before subtitle rendering so callouts suppress during active meme windows.
     clip_dur_est = float(highlight.get('duration') or (float(highlight['end']) - float(highlight['start'])))
     meme_cues=[]
