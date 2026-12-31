@@ -2127,6 +2127,139 @@ class V206FinalAuditTests(unittest.TestCase):
         self.assertIn('saturation=1.28', com_vf)
         self.assertIn("exp(-mod(t\\,2.4)*7.5)", com_vf)
 
+    def test_sec14_creative_editor_combinations_and_single_pass(self):
+        """Priority 1: verify meme+outro filtergraph, meme/sfx-only trigger & single-pass finish."""
+        from unittest import mock
+        from pipeline.creative_editor import CreativeVideoEditor, finish, probe_duration, has_audio
+        from pipeline.intelligent_editing import render as intelligent_render, audio_quality, sample_quality
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            base = root / 'base.mp4'
+            silent = root / 'silent.mp4'
+            outro = root / 'outro.mp4'
+            meme1 = root / 'meme1.mp4'
+            meme2 = root / 'meme2.mp4'
+            music = root / 'music.mp3'
+            land = root / 'land.mp4'
+            vid_cfg = {'width': 180, 'height': 320, 'fps': 10, 'encoder': 'libx264', 'cpu_preset': 'ultrafast', 'cpu_crf': 22}
+
+            subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'smptebars=size=180x320:rate=10:duration=8', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100:duration=8', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(base)], check=True)
+            subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'smptebars=size=180x320:rate=10:duration=8', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', str(silent)], check=True)
+            subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'color=c=#112233:size=180x320:rate=10:duration=2', '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo', '-t', '2', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(outro)], check=True)
+            subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'smptebars=size=320x180:rate=10:duration=2', '-f', 'lavfi', '-i', 'sine=frequency=600:sample_rate=44100:duration=2', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(meme1)], check=True)
+            subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'color=c=#00D400:size=320x180:rate=10:duration=2', '-f', 'lavfi', '-i', 'sine=frequency=700:sample_rate=44100:duration=2', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(meme2)], check=True)
+            subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'sine=frequency=220:sample_rate=44100:duration=8', '-c:a', 'libmp3lame', str(music)], check=True)
+            subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'smptebars=size=320x180:rate=10:duration=14', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100:duration=14', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(land)], check=True)
+
+            m1 = {'path': str(meme1), 'at': 1.5, 'duration': 1.5, 'trim_start': 0.0, 'volume': 0.4, 'greenscreen': False}
+            m2 = {'path': str(meme2), 'at': 4.5, 'duration': 1.5, 'trim_start': 0.0, 'volume': 0.4, 'greenscreen': True}
+            for name, inp, mix, exp_dur in (
+                ('outro', base, {'outro': str(outro)}, 10.0),
+                ('meme', base, {'memes': [m1]}, 8.0),
+                ('multi_memes', base, {'memes': [m1, m2]}, 8.0),
+                ('meme_outro', base, {'memes': [m1], 'outro': str(outro)}, 10.0),
+                ('music_meme_outro', base, {'music': str(music), 'music_volume': 0.08, 'memes': [m1, m2], 'outro': str(outro)}, 10.0),
+                ('silent_meme_outro', silent, {'memes': [m1], 'outro': str(outro)}, 10.0),
+            ):
+                out = root / f'out_{name}.mp4'
+                finish(inp, out, mix, vid_cfg)
+                self.assertAlmostEqual(probe_duration(out), exp_dur, delta=0.35, msg=name)
+                self.assertTrue(has_audio(out), msg=name)
+
+            # Meme-only & SFX-only triggers inside CreativeVideoEditor.render_clip()
+            tr_short = {'duration': 8.0, 'segments': [{'start': 0.5, 'end': 7.5, 'words': [{'word': 'Wait', 'start': 0.5, 'end': 1.2}, {'word': 'this', 'start': 1.3, 'end': 2.0}, {'word': 'works!', 'start': 2.1, 'end': 3.0}]}]}
+            hl_short = {'rank': 1, 'start': 0.0, 'end': 8.0, 'duration': 8.0, 'score': 0.9}
+            ed_meme_cfg = {
+                'video': vid_cfg,
+                'subtitles': {'max_words': 3, 'font_size': 72},
+                'layout': {'mode': 'blurred_background', 'fast_background': True},
+                'creator_job': {'layout': 'blurred_background', 'captions': True, 'memes': [m1]},
+            }
+            with mock.patch('pipeline.creative_editor.finish', wraps=finish) as spy_finish:
+                res_meme = CreativeVideoEditor(ed_meme_cfg).render_clip(land, tr_short, hl_short, root / 'meme_only')
+                self.assertEqual(spy_finish.call_count, 1)
+                self.assertTrue(Path(res_meme['video']).is_file())
+
+            # Single-pass intelligent_editing.render() with music + sfx + memes + outro
+            memes_dir = root / 'data' / 'memes_user'
+            memes_dir.mkdir(parents=True)
+            subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'smptebars=size=320x180:rate=10:duration=2', '-f', 'lavfi', '-i', 'sine=frequency=500:sample_rate=44100:duration=2', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(memes_dir / 'Boom Roasted.mp4')], check=True)
+            ie_cfg = {
+                '_root': str(root),
+                'video': vid_cfg,
+                'subtitles': {'max_words': 3, 'font_size': 84},
+                'layout': {'mode': 'blurred_background'},
+                'publishing': {'channel_id': 'cliprush_test'},
+                'automation_policy': {'channel_name': 'ClipRush_Test'},
+                '_source_context': {'title': 'Funny Podcast Show', 'url': 'https://www.youtube.com/watch?v=testsingle01', 'category': 'comedy', 'source_id': 'src1', 'verified_category': 'comedy'},
+                'editing_v12': {'enabled': True, 'sound_profile': 'comedy', 'default_music': str(music), 'default_music_volume': 0.08, 'memes_enabled': True, 'memes_dir': str(memes_dir)},
+                'creator_job': {'layout': 'blurred_background', 'music': str(music), 'outro': str(outro)},
+            }
+            tr_long = {'duration': 14.0, 'segments': [{'start': 0.2, 'end': 13.5, 'text': 'Bro he got roasted Wait what!', 'words': [
+                {'word': 'Bro', 'start': 0.5, 'end': 0.9}, {'word': 'he', 'start': 1.0, 'end': 1.3},
+                {'word': 'got', 'start': 1.4, 'end': 1.8}, {'word': 'roasted', 'start': 4.5, 'end': 5.2},
+                {'word': 'Wait', 'start': 8.0, 'end': 8.5}, {'word': 'what!', 'start': 8.6, 'end': 9.2},
+            ]}]}
+            hl_long = {'rank': 1, 'start': 0.0, 'end': 14.0, 'duration': 14.0, 'score': 0.9, 'transcript': 'Bro he got roasted Wait what!'}
+            with mock.patch('pipeline.creative_editor.finish', wraps=finish) as spy_finish:
+                ie_res = intelligent_render(ie_cfg, land, tr_long, hl_long, root / 'ie_out')
+                self.assertEqual(spy_finish.call_count, 1)
+                self.assertAlmostEqual(probe_duration(ie_res['video']), 16.0, delta=0.4)
+                self.assertTrue(ie_res['editing_evidence']['music']['applied'])
+                self.assertTrue(ie_res['editing_evidence']['memes']['applied'])
+                self.assertTrue(ie_res['editing_evidence']['branding']['applied'])
+                self.assertTrue(audio_quality(ie_res['video'])['pass'])
+
+    def test_sec15_overlaps_highlights_and_fallback_words(self):
+        """Priorities 2-4: callout/meme collision, smart_crop CTA position, max_duration boundaries, and missing words fallback."""
+        from pipeline.subtitles import SubtitleGenerator
+        from pipeline.highlight_detection import HighlightDetector
+        import numpy as np
+
+        with tempfile.TemporaryDirectory() as td:
+            # Callout suppressed during meme window; smart_crop bottom subtitles push CTA top
+            ass_p = Path(td) / 'overlap.ass'
+            tr_words = {'duration': 14.0, 'segments': [{'start': 0.2, 'end': 13.5, 'words': [
+                {'word': 'Wait', 'start': 4.0, 'end': 4.5},
+                {'word': 'what!', 'start': 4.6, 'end': 5.1},
+                {'word': 'Crazy', 'start': 10.5, 'end': 11.0},
+                {'word': 'moment.', 'start': 11.1, 'end': 11.8},
+            ]}]}
+            SubtitleGenerator({
+                'max_words': 3, 'edit_style': 'comedy', 'channel_handle': '@TestHandle',
+                'position_y': 1536, 'meme_windows': [(3.8, 5.8)],
+            }).generate_ass(tr_words, ass_p)
+            txt = ass_p.read_text(encoding='utf-8')
+            self.assertNotIn('WAIT WHAT?!', txt)
+            self.assertIn('WILD!!', txt)
+            self.assertIn(r'\pos(540,304)', txt)
+
+            # Fallback evenly spaced words when segment['words'] is missing
+            ass_fb = Path(td) / 'fallback.ass'
+            tr_nowords = {'duration': 6.0, 'segments': [{'start': 0.5, 'end': 4.5, 'text': 'Never quit on truth'}]}
+            SubtitleGenerator({'max_words': 3}).generate_ass(tr_nowords, ass_fb)
+            self.assertIn('TRUTH', ass_fb.read_text(encoding='utf-8'))
+
+        det = HighlightDetector({'min_duration': 20, 'max_duration': 45, 'preferred_duration': 35, 'weights': {'audio_energy': 1.0, 'audio_peaks': 0.0, 'reaction_keywords': 0.0, 'speech_density': 0.0, 'confidence': 0.0, 'boundary_quality': 0.0}})
+        tr_bound = {
+            'duration': 80.0,
+            'segments': [
+                {'start': 0.0, 'end': 22.0, 'text': 'First complete thought.', 'words': [{'word': 'First', 'start': 0.2, 'end': 0.8}, {'word': 'thought.', 'start': 21.0, 'end': 21.8}]},
+                {'start': 22.0, 'end': 44.8, 'text': 'Second complete sentence!', 'words': [{'word': 'Second', 'start': 22.2, 'end': 22.8}, {'word': 'sentence!', 'start': 44.0, 'end': 44.7}]},
+                {'start': 45.2, 'end': 60.0, 'text': 'Next topic starts here.'},
+            ],
+        }
+        # Previously 44.8 + 0.40 = 45.20 > 45 triggered fallback to raw (0.0, 45.0)
+        s_adj, e_adj = det.adjust_boundaries(tr_bound, 0.2, 45.0)
+        self.assertLessEqual(e_adj - s_adj, 45.0)
+        self.assertGreaterEqual(e_adj, 44.7)
+        # Missing words in segment 3 still returns words via fallback
+        self.assertGreaterEqual(len(det.get_words(tr_bound, 45.0, 60.0)), 3)
+        # Empty transcript segments no longer raise ValueError in V1 score_window
+        empty_res = det.score_window(0.0, 10.0, {'duration': 10.0, 'segments': [{'start': 0.5, 'end': 9.0, 'text': 'Hello world test clip'}]}, {'timestamps': np.linspace(0, 10, 20), 'energy': np.ones(20)})
+        self.assertIsNotNone(empty_res)
+        self.assertIsNone(det.score_window(0.0, 10.0, {'duration': 10.0, 'segments': []}, {'timestamps': np.linspace(0, 10, 20), 'energy': np.ones(20)}))
+
 
 if __name__ == '__main__':
     loader = unittest.defaultTestLoader

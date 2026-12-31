@@ -100,13 +100,43 @@ class HighlightDetector:
     # -------------------------------------
 
     @staticmethod
-    def get_words(transcript, start, end):
+    def _segment_words(segment):
+        raw_words = [
+            w for w in segment.get("words", [])
+            if str(w.get("word", "")).strip() and float(w.get("end", 0)) > float(w.get("start", 0))
+        ]
+        if raw_words:
+            return raw_words
+        text = str(segment.get("text") or "").strip()
+        try:
+            s_start = float(segment["start"])
+            s_end = float(segment["end"])
+        except (KeyError, TypeError, ValueError):
+            return []
+        if not text or s_end <= s_start:
+            return []
+        tokens = [t for t in text.split() if t.strip()]
+        if not tokens:
+            return []
+        step = (s_end - s_start) / len(tokens)
+        return [
+            {
+                "word": tok,
+                "start": round(s_start + i * step, 3),
+                "end": round(s_start + (i + 1) * step, 3),
+                "probability": 0.5,
+            }
+            for i, tok in enumerate(tokens)
+        ]
+
+    @classmethod
+    def get_words(cls, transcript, start, end):
 
         words = []
 
-        for segment in transcript["segments"]:
+        for segment in transcript.get("segments", []):
 
-            for word in segment.get("words", []):
+            for word in cls._segment_words(segment):
 
                 midpoint = (
                     word["start"] + word["end"]
@@ -160,42 +190,47 @@ class HighlightDetector:
         end
     ):
 
-        segments = transcript["segments"]
-        duration = transcript["duration"]
+        segments = transcript.get("segments", [])
+        duration = float(transcript.get("duration") or end)
 
-        starts = [
-            s["start"]
-            for s in segments
-            if abs(s["start"] - start)
-            <= self.boundary_tolerance
-        ]
+        start_candidates = []
+        end_candidates = []
+        for idx, s in enumerate(segments):
+            s_start = float(s.get("start", 0))
+            s_end = float(s.get("end", 0))
+            if abs(s_start - start) <= self.boundary_tolerance:
+                prev_ended = (
+                    idx == 0
+                    or str(segments[idx - 1].get("text", "")).strip().endswith((".", "!", "?", "।"))
+                )
+                start_candidates.append((0 if prev_ended else 1, abs(s_start - start), s_start))
+            if abs(s_end - end) <= self.boundary_tolerance:
+                is_sentence_end = str(s.get("text", "")).strip().endswith((".", "!", "?", "।"))
+                end_candidates.append((0 if is_sentence_end else 1, abs(s_end - end), s_end))
 
-        ends = [
-            s["end"]
-            for s in segments
-            if abs(s["end"] - end)
-            <= self.boundary_tolerance
-        ]
-
-        adjusted_start = min(
-            starts,
-            key=lambda x: abs(x - start),
-            default=start
-        )
-
-        adjusted_end = min(
-            ends,
-            key=lambda x: abs(x - end),
-            default=end
-        )
+        adjusted_start = min(start_candidates, default=(0, 0, start))[2]
+        raw_end_snapped = min(end_candidates, default=(0, 0, end))[2]
 
         adjusted_start = max(
-            0, adjusted_start - 0.06
+            0.0, adjusted_start - 0.06
         )
 
         adjusted_end = min(
-            duration, adjusted_end + 0.40
+            duration, raw_end_snapped + 0.40
         )
+
+        # If padding pushed length slightly above max_duration, clamp tail first instead of losing boundary alignment.
+        if (adjusted_end - adjusted_start) > self.max_duration:
+            clamped_end = adjusted_start + self.max_duration
+            if raw_end_snapped <= clamped_end + 0.15:
+                adjusted_end = min(duration, clamped_end)
+            else:
+                earlier_ends = sorted(
+                    (c[2] for c in end_candidates if self.min_duration <= (c[2] - adjusted_start) <= self.max_duration),
+                    reverse=True,
+                )
+                if earlier_ends:
+                    adjusted_end = min(duration, earlier_ends[0] + min(0.40, self.max_duration - (earlier_ends[0] - adjusted_start)))
 
         # Trim leading dead air / filler words so clips open with immediate spoken punch.
         fillers = {"um", "uh", "umm", "ah", "so", "and", "well", "like", "okay", "ok", "yeah", "मतलब", "अरे", "हम्म"}
@@ -302,16 +337,16 @@ class HighlightDetector:
 
         # 6. Dialogue boundary quality
 
-        segments = transcript["segments"]
+        segments = transcript.get("segments", [])
 
         start_distance = min(
-            abs(start - s["start"])
-            for s in segments
+            (abs(start - s["start"]) for s in segments),
+            default=float("inf"),
         )
 
         end_distance = min(
-            abs(end - s["end"])
-            for s in segments
+            (abs(end - s["end"]) for s in segments),
+            default=float("inf"),
         )
 
         boundary_score = (

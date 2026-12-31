@@ -117,16 +117,30 @@ class SubtitleGenerator:
 
         words = []
 
-        for segment in transcript["segments"]:
+        for segment in transcript.get("segments", []):
 
-            for word in segment.get("words", []):
-
-                if (
-                    word["word"].strip()
-                    and word["end"] > word["start"]
-                ):
-
-                    words.append(word)
+            raw_words = [
+                word for word in segment.get("words", [])
+                if str(word.get("word", "")).strip() and float(word.get("end", 0)) > float(word.get("start", 0))
+            ]
+            if raw_words:
+                words.extend(raw_words)
+            else:
+                text = str(segment.get("text") or "").strip()
+                try:
+                    s_start = float(segment["start"])
+                    s_end = float(segment["end"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                tokens = [t for t in text.split() if t.strip()]
+                if tokens and s_end > s_start:
+                    step = (s_end - s_start) / len(tokens)
+                    for i, tok in enumerate(tokens):
+                        words.append({
+                            "word": tok,
+                            "start": round(s_start + i * step, 3),
+                            "end": round(s_start + (i + 1) * step, 3),
+                        })
 
         return sorted(
             words,
@@ -435,23 +449,30 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 "sports": "FOLLOW FOR HIGHLIGHTS",
             }
             cta_text = cta_map.get(edit_style, "FOLLOW FOR MORE")
+            # Keep ending sign-off clear of bottom-placed smart_crop captions (y > 1450)
+            cta_y, handle_y = (240, 304) if int(y) > 1450 else (1624, 1688)
             if channel_handle:
                 events.append(
                     f"Dialogue: 2,{ass_timestamp(cta_start)},{ass_timestamp(clip_dur)},Default,,0,0,0,,"
-                    f"{{\\an5\\pos(540,1624)\\fs28\\b1\\c&H00FFFFFF&\\3c&H00000000&\\bord4\\shad1\\fad(180,0)}}{cta_text}"
+                    f"{{\\an5\\pos(540,{cta_y})\\fs28\\b1\\c&H00FFFFFF&\\3c&H00000000&\\bord4\\shad1\\fad(180,0)}}{cta_text}"
                 )
                 events.append(
                     f"Dialogue: 3,{ass_timestamp(cta_start)},{ass_timestamp(clip_dur)},Default,,0,0,0,,"
-                    f"{{\\an5\\pos(540,1688)\\fs46\\b1\\c{bar_color}\\3c&H00000000&\\bord5\\shad2\\fscx85\\fscy85\\t(0,130,\\fscx106\\fscy106)\\t(130,240,\\fscx100\\fscy100)\\fad(180,0)}}{channel_handle}"
+                    f"{{\\an5\\pos(540,{handle_y})\\fs46\\b1\\c{bar_color}\\3c&H00000000&\\bord5\\shad2\\fscx85\\fscy85\\t(0,130,\\fscx106\\fscy106)\\t(130,240,\\fscx100\\fscy100)\\fad(180,0)}}{channel_handle}"
                 )
             elif clip_dur >= 12.0:
+                solo_y = 260 if int(y) > 1450 else 1675
                 events.append(
                     f"Dialogue: 2,{ass_timestamp(cta_start)},{ass_timestamp(clip_dur)},Default,,0,0,0,,"
-                    f"{{\\an5\\pos(540,1675)\\fs34\\b1\\c&H00FFFFFF&\\3c&H00000000&\\bord4\\shad1\\fad(180,0)}}{cta_text}"
+                    f"{{\\an5\\pos(540,{solo_y})\\fs34\\b1\\c&H00FFFFFF&\\3c&H00000000&\\bord4\\shad1\\fad(180,0)}}{cta_text}"
                 )
 
         power_highlight_enabled = self.config.get("power_word_pop", True)
         callout_enabled = self.config.get("reaction_callouts", True)
+        meme_windows = [
+            (float(a), float(b))
+            for a, b in (self.config.get("meme_windows") or ())
+        ]
         last_callout_at = -10.0
 
         for group in groups:
@@ -509,7 +530,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                         fs_sz = 114 if edit_style == "podcast" else 82 if edit_style == "mystery" else 68 if edit_style == "comedy" else 56
                         y_pos = 495 if edit_style == "podcast" else 505 if edit_style == "mystery" else 520
                         peak = 118 if edit_style == "comedy" else 110
-                        if c_end > g_start + 0.25:
+                        meme_conflict = any(g_start < (mb + 0.25) and c_end > (ma - 0.25) for ma, mb in meme_windows)
+                        if c_end > g_start + 0.25 and not meme_conflict:
                             events.append(
                                 f"Dialogue: 2,{ass_timestamp(g_start)},{ass_timestamp(c_end)},Default,,0,0,0,,"
                                 f"{{\\an5\\pos(540,{y_pos})\\fs{fs_sz}\\b1\\c{callout_color}\\3c&H00000000&\\bord5\\shad2"

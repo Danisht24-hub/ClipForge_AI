@@ -398,6 +398,16 @@ def render(config,video_path,transcript,highlight,output_directory):
         except Exception:
             pass
     c['subtitles'].update(position_y=1380,position_x=540,font_size=min(92,max(84,int(c['subtitles'].get('font_size',84)))))
+    # Select memes before subtitle rendering so callouts suppress during active meme windows.
+    clip_dur_est = float(highlight.get('duration') or (float(highlight['end']) - float(highlight['start'])))
+    meme_cues=[]
+    try:
+        from pipeline.meme_library import select_memes
+        meme_cues=select_memes(c,highlight,transcript,clip_dur_est)
+    except Exception:
+        meme_cues=[]
+    if meme_cues:
+        c['subtitles']['meme_windows'] = [(m['at'], m['at'] + m['duration']) for m in meme_cues]
     asset=opts.get('watermark')
     if asset:
         try:
@@ -428,64 +438,103 @@ def render(config,video_path,transcript,highlight,output_directory):
         sfx_cues=select_cues(c,highlight,transcript,result.get('duration',highlight['end']-highlight['start']))
     except Exception:
         sfx_cues=[]
-    meme_cues=[]
-    try:
-        from pipeline.meme_library import select_memes
-        meme_cues=select_memes(c,highlight,transcript,result.get('duration',highlight['end']-highlight['start']))
-    except Exception:
-        meme_cues=[]
     sfx_meta={'applied':False,'count':0}
     meme_meta={'applied':False,'count':0}
-    if audio.get('pass') and (track or sfx_cues or meme_cues):
-        from pipeline.creative_editor import finish
-        path=Path(result['video']); temp=path.with_name(path.stem+'.music.tmp.mp4')
+    branding={'applied':False}
+    outro_valid=None
+    outro_duration=0.0
+    if outro or brand:
+        from pipeline.creative_editor import probe_duration
         try:
+            if not outro:
+                from pipeline.creator_brand import build_outro
+                directory=Path(output_directory)/'brand'; directory.mkdir(parents=True,exist_ok=True)
+                outro=str(build_outro(Path(brand),directory,c['video']))
+            outro_duration=probe_duration(outro)
+            if not .1<=outro_duration<=10: raise ValueError('Invalid outro duration')
+            outro_valid=str(outro)
+        except Exception:
+            decision['review_reasons'].append('configured outro rendering failed')
+            outro_valid=None
+
+    if (audio.get('pass') and (track or sfx_cues or meme_cues)) or outro_valid:
+        from pipeline.creative_editor import finish,probe_duration
+        path=Path(result['video']); temp=path.with_name(path.stem+'.finish.tmp.mp4')
+        try:
+            mix_cfg={}
             gain=float(gain) if track else 0.0
-            if track and (not Path(track).is_file() or not 0<=gain<=.3): raise ValueError('Invalid music asset or gain')
-            if (track and gain>0) or sfx_cues or meme_cues:
-                mix_cfg={}
+            if audio.get('pass'):
+                if track and (not Path(track).is_file() or not 0<=gain<=.3):
+                    decision['review_reasons'].append('background music asset invalid')
+                    track=None
                 if track and gain>0:
                     mix_cfg['music']=str(track); mix_cfg['music_volume']=gain
                 if sfx_cues:
                     mix_cfg['sfx']=sfx_cues
                 if meme_cues:
                     mix_cfg['memes']=meme_cues
-                finish(path,temp,mix_cfg,c['video'])
-                temp.replace(path)
-                if track and gain>0:
-                    music={'applied':True,'track':Path(track).name,'gain':gain,'ducking':True}
-                    if provenance: music['provenance']=provenance
-                if sfx_cues:
-                    sfx_meta={'applied':True,'count':len(sfx_cues)}
-                if meme_cues:
-                    meme_meta={'applied':True,'count':len(meme_cues),'items':[m['name'] for m in meme_cues]}
+                    mix_cfg['meme_position'] = (
+                        'lower' if canonical == 'gaming_split'
+                        else 'corner' if canonical in ('smart_crop', 'center_crop')
+                        else 'top'
+                    )
+            if outro_valid:
+                mix_cfg['outro']=outro_valid
+                content_duration=probe_duration(path)
+            if mix_cfg:
+                try:
+                    finish(path,temp,mix_cfg,c['video'])
+                except Exception:
+                    # If combined render failed due to outro or music, isolate safely without double polish
+                    if outro_valid and len(mix_cfg)>1:
+                        fallback_cfg={k:v for k,v in mix_cfg.items() if k!='outro'}
+                        if fallback_cfg:
+                            try:
+                                finish(path,temp,fallback_cfg,c['video'])
+                                decision['review_reasons'].append('configured outro rendering failed')
+                                outro_valid=None
+                            except Exception:
+                                if track: decision['review_reasons'].append('background music rendering failed')
+                                raise
+                        else:
+                            raise
+                    else:
+                        if outro_valid and 'outro' in mix_cfg and len(mix_cfg)==1:
+                            decision['review_reasons'].append('configured outro rendering failed')
+                            outro_valid=None
+                        elif track:
+                            decision['review_reasons'].append('background music rendering failed')
+                        temp.unlink(missing_ok=True)
+                        mix_cfg={}
+                if mix_cfg and temp.is_file():
+                    if outro_valid:
+                        final_duration=probe_duration(temp)
+                        if abs(final_duration-content_duration-outro_duration)>.5:
+                            decision['review_reasons'].append('configured outro rendering failed')
+                            temp.unlink(missing_ok=True)
+                            outro_valid=None
+                        else:
+                            from pipeline.automation_policy import verify_media
+                            if c.get('_automation_clip_range'):
+                                lo,hi=c['_automation_clip_range']; verify_media(temp,lo,hi+10,vertical=True)
+                            temp.replace(path)
+                            result['rendered_duration']=final_duration
+                            branding={'applied':True,'asset':Path(outro_valid).name,'duration':outro_duration}
+                    else:
+                        temp.replace(path)
+                    if path.is_file() and temp.exists() is False:
+                        if 'music' in mix_cfg:
+                            music={'applied':True,'track':Path(track).name,'gain':gain,'ducking':True}
+                            if provenance: music['provenance']=provenance
+                        if 'sfx' in mix_cfg:
+                            sfx_meta={'applied':True,'count':len(sfx_cues)}
+                        if 'memes' in mix_cfg:
+                            meme_meta={'applied':True,'count':len(meme_cues),'items':[m['name'] for m in meme_cues]}
         except Exception:
-            if track: decision['review_reasons'].append('background music rendering failed')
-        finally: temp.unlink(missing_ok=True)
-    branding={'applied':False}
-    if outro or brand:
-        from pipeline.creative_editor import finish,probe_duration
-        path=Path(result['video']); temp=path.with_name(path.stem+'.outro.tmp.mp4')
-        try:
-            if not outro:
-                from pipeline.creator_brand import build_outro
-                directory=Path(output_directory)/'brand'; directory.mkdir(parents=True,exist_ok=True)
-                outro=str(build_outro(Path(brand),directory,c['video']))
-            duration=probe_duration(outro)
-            content_duration=probe_duration(path)
-            if not .1<=duration<=10: raise ValueError('Invalid outro duration')
-            finish(path,temp,{'outro':str(outro)},c['video'])
-            final_duration=probe_duration(temp)
-            if abs(final_duration-content_duration-duration)>.5: raise ValueError('Unexpected outro output duration')
-            from pipeline.automation_policy import verify_media
-            if c.get('_automation_clip_range'):
-                lo,hi=c['_automation_clip_range']; verify_media(temp,lo,hi+10,vertical=True)
-            temp.replace(path)
-            result['rendered_duration']=final_duration
-            branding={'applied':True,'asset':Path(outro).name,'duration':duration}
-        except Exception:
-            decision['review_reasons'].append('configured outro rendering failed')
-        finally: temp.unlink(missing_ok=True)
+            if track and 'background music rendering failed' not in decision['review_reasons']:
+                decision['review_reasons'].append('background music rendering failed')
+        finally:
+            temp.unlink(missing_ok=True)
     if opts.get('require_manual_review') is True: decision['review_reasons'].append('manual review configured')
     evidence=dict(version=EVIDENCE_VERSION,channel=c.get('publishing',{}).get('channel_id','default'),source_url=source.get('url'),sha256=digest(result['video']),decision=decision,output_visual=output_visual,output_audio=audio,music=music,sfx=sfx_meta,memes=meme_meta,branding=branding,actual_layout=canonical,rendered_layout=result['layout'],passed=not decision['review_reasons'])
     path=evidence_path(result['video']); tmp=path.with_suffix('.tmp'); tmp.write_text(json.dumps(evidence,indent=2),encoding='utf-8'); tmp.replace(path)

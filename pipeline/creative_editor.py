@@ -67,12 +67,13 @@ class CreativeVideoEditor(VideoEditor):
         mode=self.creative['layout']
         if mode in ('gaming_split','center_crop'): result['layout']=mode
         music=self.creative.get('music'); outro=self.creative.get('outro')
+        has_sfx=bool(self.creative.get('sfx')); has_memes=bool(self.creative.get('memes'))
         if self.creative.get('brand') and not outro:
             from pipeline.creator_brand import build_outro
             directory=Path(output_directory)/'brand'; directory.mkdir(parents=True,exist_ok=True)
             outro=str(build_outro(Path(self.creative['brand']),directory,self.video_config))
             self.creative['outro']=outro
-        if music or outro:
+        if music or outro or has_sfx or has_memes:
             path=Path(result['video']); temp=path.with_name(path.stem+'_creative.tmp.mp4')
             try:
                 finish(path,temp,self.creative,self.video_config)
@@ -112,7 +113,7 @@ def finish(path,out,settings,video):
             meme_list.append((str(p), at, trim_s, min(mdur, max(0.8, dur - at - 0.2)), vol, gs, has_audio(p)))
     cmd=['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y','-i',str(path)]; filters=[]; n=1
     if music: cmd+=['-stream_loop','-1','-i',str(music)]; mi=n; n+=1
-    if outro: cmd+=['-i',str(outro)]; oi=n; od=probe_duration(outro)
+    if outro: cmd+=['-i',str(outro)]; oi=n; n+=1; od=probe_duration(outro)
     if outro and not .1<=od<=10: raise ValueError('Outro must be 0.1–10 seconds')
     sfx_inputs = []
     for sp, at, vol in sfx_list:
@@ -126,7 +127,7 @@ def finish(path,out,settings,video):
         voice_polish = (
             'highpass=f=85,bass=g=2:f=110:w=0.6,treble=g=2.5:f=5500:w=0.7,'
             'acompressor=threshold=-20dB:ratio=2.8:attack=12:release=140:makeup=1.5,alimiter=limit=0.96,'
-            if label == 'speech' else ''
+            if (label == 'speech' and not settings.get('skip_voice_polish')) else ''
         )
         filters.append(prefix+f'aresample=48000,aformat=channel_layouts=stereo,{voice_polish}apad,atrim=duration={d},asetpts=PTS-STARTPTS[{label}]')
     audio(0,dur,'speech',path); a='speech'
@@ -136,7 +137,7 @@ def finish(path,out,settings,video):
         lbl = f'sfx{idx}'
         filters.append(
             f'[{si}:a]aresample=48000,aformat=channel_layouts=stereo,volume={vol},'
-            f'atrim=duration=1.5,adelay={ms}|{ms},apad,atrim=duration={dur},asetpts=PTS-STARTPTS[{lbl}]'
+            f'afade=t=out:st=1.95:d=0.15,atrim=duration=2.10,adelay={ms}|{ms},apad,atrim=duration={dur},asetpts=PTS-STARTPTS[{lbl}]'
         )
         sfx_labels.append(f'[{lbl}]')
     meme_audio_labels = []
@@ -164,9 +165,20 @@ def finish(path,out,settings,video):
         a='mixed'
     v_cur = '0:v'
     if meme_inputs:
-        card_w = max(120, int(w * 0.68) // 2 * 2)
+        meme_pos = str(settings.get('meme_position') or 'top').strip().lower()
+        if meme_pos == 'lower':
+            card_w = max(120, int(w * 0.52) // 2 * 2)
+            card_x = '(W-w)/2'
+            card_y = max(40, int(h * 0.44))
+        elif meme_pos == 'corner':
+            card_w = max(100, int(w * 0.36) // 2 * 2)
+            card_x = f'W-w-{max(16, int(w * 0.03))}'
+            card_y = max(32, int(h * 0.08))
+        else:
+            card_w = max(120, int(w * 0.68) // 2 * 2)
+            card_x = '(W-w)/2'
+            card_y = max(40, int(h * 0.125))
         card_h = max(80, int(card_w * 9 / 16) // 2 * 2)
-        card_y = max(40, int(h * 0.125))
         for idx, (mei, at, mdur, _vol, gs, _has_a) in enumerate(meme_inputs):
             mv_lbl = f'mv{idx}'
             nxt_v = f'vm{idx}'
@@ -177,16 +189,18 @@ def finish(path,out,settings,video):
                 f'setpts=PTS-STARTPTS+{at:.2f}/TB[{mv_lbl}]'
             )
             filters.append(
-                f"[{v_cur}][{mv_lbl}]overlay=(W-w)/2:{card_y}:eof_action=pass:enable='between(t,{at:.2f},{at+mdur:.2f})'[{nxt_v}]"
+                f"[{v_cur}][{mv_lbl}]overlay={card_x}:{card_y}:eof_action=pass:enable='between(t,{at:.2f},{at+mdur:.2f})'[{nxt_v}]"
             )
             v_cur = nxt_v
     if outro:
-        def normalize(i,label): filters.append(f'[{i}:v]fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,setpts=PTS-STARTPTS[{label}]')
-        normalize(v_cur if v_cur != '0:v' else 0,'v0'); normalize(oi,'v1'); audio(oi,od,'a1',outro)
-        filters.append(f'[v0][{a}][v1][a1]concat=n=2:v=1:a=1[v][a]'); maps=['-map','[v]','-map','[a]']; enc=['-c:v','libx264','-preset','fast','-crf','20']
+        def normalize(src_pad,label): filters.append(f'[{src_pad}]fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,setpts=PTS-STARTPTS[{label}]')
+        normalize(v_cur,'v0'); normalize(f'{oi}:v','v1'); audio(oi,od,'a1',outro)
+        filters.append(f'[v0][{a}][v1][a1]concat=n=2:v=1:a=1[v][a]'); maps=['-map','[v]','-map','[a]']
+        enc=['-c:v','libx264','-threads','2','-preset',str(video.get('cpu_preset','fast')),'-crf',str(video.get('cpu_crf',20))]
     elif v_cur != '0:v':
         filters.append(f'[{v_cur}]format=yuv420p[vout]')
-        maps=['-map','[vout]','-map',f'[{a}]']; enc=['-c:v','libx264','-preset',str(video.get('cpu_preset','fast')),'-crf',str(video.get('cpu_crf',20))]
+        maps=['-map','[vout]','-map',f'[{a}]']
+        enc=['-c:v','libx264','-threads','2','-preset',str(video.get('cpu_preset','fast')),'-crf',str(video.get('cpu_crf',20))]
     else: maps=['-map','0:v:0','-map',f'[{a}]']; enc=['-c:v','copy']
     base_tail=['-filter_complex_threads','2','-filter_complex',';'.join(filters)]+maps
     out_tail=['-c:a','aac','-b:a','192k','-movflags','+faststart',str(out)]

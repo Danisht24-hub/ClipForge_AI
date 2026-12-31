@@ -29,13 +29,13 @@ class HighlightDetectorV2(HighlightDetector):
         )
 
     def _prepare_index(self,transcript):
-        words=[w for s in transcript['segments'] for w in s.get('words',[])]
+        words=[w for s in transcript.get('segments',[]) for w in self._segment_words(s)]
         times=[(w['start']+w['end'])/2 for w in words]
         self._index_ref=transcript
         self._words=words; self._midpoints=times
         self._ordered=all(a<=b for a,b in zip(times,times[1:]))
-        self._starts=sorted(s['start'] for s in transcript['segments'])
-        self._ends=sorted(s['end'] for s in transcript['segments'])
+        self._starts=sorted(s['start'] for s in transcript.get('segments',[]))
+        self._ends=sorted(s['end'] for s in transcript.get('segments',[]))
 
     def get_words(self,transcript,start,end):
         if getattr(self,'_index_ref',None) is transcript and self._ordered:
