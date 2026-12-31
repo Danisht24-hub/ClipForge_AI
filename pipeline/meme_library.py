@@ -21,50 +21,50 @@ _SKIP_RE = re.compile(r'\b(old film countdown|garoto dando joinha)\b', re.I)
 _MEME_RULES = [
     (
         'shock_wtf',
-        re.compile(r'\b(wait|what|wtf|no way|hold on|stop|seriously|impossible)\b|रुको|क्या|अरे|असंभव', re.I),
-        ('ayo wtf', 'blinking white guy', 'what do mean', 'anime zoom', 'daddy chill'),
+        re.compile(r'\b(wait|what|wtf|no way|hold on|stop|seriously|impossible|shocked|scared)\b|रुको|क्या|अरे|असंभव', re.I),
+        ('ayo wtf', 'ishowspeed shocked', 'fan jaw drops', 'speed scared', 'blinking white guy', 'what do mean', 'anime zoom', 'daddy chill'),
         2.1,
     ),
     (
         'roast_savage',
         re.compile(r'\b(roasted|burn|destroyed|mistake|stupid|dumb|revenge|karma|payback|lie|exposed|evil|villain)\b|गलती|बेकार|धोखा', re.I),
-        ('boom roasted', 'butcher - smile', 'villain laugh', 'pay back', 'evil glances', 'killer smile'),
+        ('boom roasted', 'joke wasnt funny', 'ishowspeed red carpet', 'butcher - smile', 'villain laugh', 'pay back', 'evil glances', 'killer smile'),
         2.0,
     ),
     (
         'laugh_funny',
         re.compile(r'\b(funny|laugh|joke|hilarious|haha|lol|crazy|meme)\b|हंसी|मज़ाक|पागल', re.I),
-        ('african kid laughing', 'black man laugh', 'baby laugh 1', 'baby laugh 2', 'crying then laughing', 'african guy laughing'),
+        ('african kid laughing', 'black man laugh', 'baby laugh 1', 'baby laugh 2', 'crying then laughing', 'african guy laughing', 'ishowspeed crashout'),
         2.1,
     ),
     (
         'money_deal',
         re.compile(r'\b(free|money|rich|profit|deal|secret|hack|trick|million|billion|crore|lakh)\b|फ्री|पैसा|करोड़|लाख|राज़', re.I),
-        ('free real estate', 'groovy baby', 'this is exactly what i have been waiting for'),
+        ('cat flexing money', 'free real estate', 'groovy baby', 'this is exactly what i have been waiting for'),
         2.2,
     ),
     (
         'hype_win',
-        re.compile(r"\b(win|won|let's go|lets go|insane|unbelievable|goat|best|first|believe|success|victory|champion)\b|जीत|कमाल|जबरदस्त", re.I),
-        ("okay let", 'beginning to believe', 'good job', 'thumbsup', 'not bad', 'woow beautiful', 'christian bale', 'kaioken'),
+        re.compile(r"\b(win|won|let's go|lets go|insane|unbelievable|goat|best|first|believe|success|victory|champion|speed|ronaldo)\b|जीत|कमाल|जबरदस्त", re.I),
+        ("okay let", 'ishowspeed crashout', 'ishowspeed red carpet', 'beginning to believe', 'good job', 'thumbsup', 'not bad', 'woow beautiful', 'christian bale', 'kaioken'),
         2.1,
     ),
     (
         'sad_fail_rage',
         re.compile(r'\b(cry|crying|sad|lost|fail|failed|broke|hurt|pain|terrible|worst|angry|rage|punch|hate)\b|हार|दुख|रो', re.I),
-        ('angry man punch', 'screaming sheep', 'bernard cribbins', 'black guy crying', 'oh no', 'andrew lincoln - crying'),
+        ('ishowspeed punches', 'ishowspeed cries ronaldo', 'chinese boy crying', 'angry man punch', 'screaming sheep', 'bernard cribbins', 'black guy crying', 'oh no', 'andrew lincoln - crying'),
         2.1,
     ),
     (
         'cringe_ew',
         re.compile(r'\b(ew|disgusting|weird|gross|awkward|cringe)\b|छी|गंदा', re.I),
-        ('ew brother',),
+        ('ew brother', 'joke wasnt funny'),
         2.2,
     ),
     (
         'chill_focus',
         re.compile(r'\b(chill|relax|calm|easy|all day|look at me|watch this|look)\b|देखो|सुनो', re.I),
-        ('bro chill', 'do this all day', 'ashley look at me', 'binoculars'),
+        ('bro chill', 'do this all day', 'ashley look at me', 'binoculars', 'fan jaw drops'),
         1.9,
     ),
 ]
@@ -98,7 +98,7 @@ def meme_directories(config, root=ROOT):
     if re.fullmatch(r'[A-Za-z0-9_-]{1,64}', profile):
         dirs.append(base / 'data' / 'creator_assets' / profile / 'memes')
     dirs.append(base / 'data' / 'memes_user')
-    if base != Path(root):
+    if Path(root) == ROOT and base != Path(root) and not config.get('_root'):
         dirs.append(Path(root) / 'data' / 'memes_user')
     seen = set()
     out = []
@@ -174,7 +174,7 @@ def discover_memes(config, root=ROOT):
                 'path': p,
                 'name': p.name,
                 'low': low,
-                'greenscreen': 'green screen' in low,
+                'greenscreen': ('green screen' in low or 'greenscreen' in low),
                 'duration': float(meta['duration']),
                 'has_audio': bool(meta.get('has_audio', True)),
             })
@@ -195,13 +195,14 @@ def _pick_meme(pool, keywords, used_names, seed_val):
             continue
         for rank, kw in enumerate(keywords):
             if kw in item['low']:
-                # Prefer native crisp short memes (<=3.5s) and greenscreen overlays slightly higher
-                dur_penalty = 0.0 if item['duration'] <= 3.6 else 1.5
+                dur_penalty = 0.0 if item['duration'] <= 12.5 else 0.5
                 ranked.append((rank + dur_penalty, item['name'], item))
                 break
     if ranked:
         ranked.sort(key=lambda x: (x[0], x[1]))
-        return ranked[0][2]
+        top_score = ranked[0][0]
+        close = [row[2] for row in ranked if row[0] <= top_score + 0.5][:3]
+        return close[seed_val % len(close)]
     remaining = [m for m in pool if m['name'] not in used_names and m['duration'] <= 4.0] or [m for m in pool if m['name'] not in used_names]
     if not remaining:
         return None
@@ -305,10 +306,10 @@ def select_memes(config, highlight, transcript, duration, root=ROOT):
         rel_t = round(dur * 0.45, 2)
         if 3.2 <= rel_t <= dur - 3.0:
             fallback_kws = {
-                'comedy': ('african kid laughing', 'boom roasted', 'black man laugh', 'ayo wtf'),
+                'comedy': ('ishowspeed shocked', 'ishowspeed crashout', 'cat flexing money', 'african kid laughing', 'boom roasted', 'fan jaw drops', 'ayo wtf'),
                 'podcast': ('christian bale', 'beginning to believe', 'butcher - smile', 'kaioken'),
-                'mystery': ('blinking white guy', 'anime zoom', 'binoculars', 'what do mean'),
-                'sports': ('christian bale', 'good job', 'thumbsup', 'kaioken'),
+                'mystery': ('fan jaw drops', 'ishowspeed shocked', 'blinking white guy', 'anime zoom', 'binoculars', 'what do mean'),
+                'sports': ('ishowspeed red carpet', 'christian bale', 'good job', 'thumbsup', 'kaioken'),
             }.get(edit_style, ('not bad', 'blinking white guy', 'christian bale', 'thumbsup'))
             meme = _pick_meme(pool, fallback_kws, used, seed_base)
             if meme:

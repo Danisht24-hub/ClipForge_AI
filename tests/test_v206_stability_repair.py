@@ -2048,6 +2048,19 @@ class V206FinalAuditTests(unittest.TestCase):
             pod_meme_cfg = {'_root': td_pod, 'publishing': {'channel_id': 'clippod_t'}, 'editing_v12': {'sound_profile': 'phonk', 'memes_enabled': True}}
             self.assertEqual(select_memes(pod_meme_cfg, {'start': 0.0, 'end': 18.0, 'transcript': 'roasted'}, {'segments': [{'start': 4.0, 'end': 7.5, 'text': 'He got roasted!'}]}, 18.0, root=Path(td_pod)), [])
 
+            # Viral myinstants-style SFX matching for comedy/mystery
+            sfx_dir = Path(td_pod) / 'data' / 'sfx_user' / 'comedy'
+            sfx_dir.mkdir(parents=True)
+            for sname in ('sfx_emotional_damage.mp3', 'sfx_ishowspeed_bark.mp3', 'sfx_vine_boom.mp3'):
+                (sfx_dir / sname).write_bytes(b'ID3' + b'\x00' * 512)
+            com_sfx_cfg = {'_root': td_pod, 'publishing': {'channel_id': 'cliprush_t'}, 'editing_v12': {'sound_profile': 'comedy', 'sfx_enabled': True}}
+            com_cues = select_cues(com_sfx_cfg, {'start': 0.0, 'end': 20.0, 'transcript': 'fail speed'}, {'segments': [
+                {'start': 4.0, 'end': 7.0, 'text': 'That was a huge mistake fail!'},
+                {'start': 10.0, 'end': 13.0, 'text': 'Speed goal win let go!'},
+            ]}, 20.0, root=Path(td_pod))
+            picked_names = {Path(c['path']).name for c in com_cues}
+            self.assertTrue({'sfx_emotional_damage.mp3', 'sfx_ishowspeed_bark.mp3'} <= picked_names)
+
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             clip_file = root / 'clips' / 'demo_short_01.mp4'

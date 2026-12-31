@@ -182,7 +182,7 @@ def finish(path,out,settings,video):
         for idx, (mei, at, mdur, _vol, gs, _has_a) in enumerate(meme_inputs):
             mv_lbl = f'mv{idx}'
             nxt_v = f'vm{idx}'
-            key_fx = ',chromakey=0x00D400:0.22:0.12' if gs else ''
+            key_fx = ',chromakey=0x00E400:0.28:0.12' if gs else ''
             filters.append(
                 f'[{mei}:v]fps={fps},scale={card_w}:{card_h}:force_original_aspect_ratio=decrease:force_divisible_by=2,'
                 f'pad={card_w}:{card_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=rgba{key_fx},'

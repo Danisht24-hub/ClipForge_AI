@@ -78,25 +78,87 @@ def seed(root, target):
     return added
 
 
-def custom_sfx_files(root, profile):
-    """Return sorted user-provided custom SFX paths in the profile's sfx directory."""
-    if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', str(profile or '')):
-        return []
-    base = (Path(root) / 'data' / 'creator_assets' / profile / 'sfx').resolve()
-    if not base.is_dir():
-        return []
+def _resolve_sfx_root(config, root=ROOT):
+    explicit = config.get('_root') if isinstance(config, dict) else None
+    if explicit:
+        return Path(explicit)
+    pub_db = config.get('publishing', {}).get('database_path') if isinstance(config, dict) else None
+    if pub_db:
+        p = Path(pub_db)
+        if p.is_absolute():
+            for parent in p.parents:
+                if (parent / 'data').is_dir() or (parent / 'pipeline').is_dir():
+                    return parent
+    return Path(root)
+
+
+def custom_sfx_files(root, profile, edit_style=None, config=None):
+    """Return sorted user-provided custom SFX paths (per-profile plus data/sfx_user/<genre>/)."""
+    base_root = _resolve_sfx_root(config or {}, root)
     builtins = {r['file'] for r in catalog(root)}
+    dirs = []
+    if re.fullmatch(r'[A-Za-z0-9_-]{1,64}', str(profile or '')):
+        dirs.append(base_root / 'data' / 'creator_assets' / profile / 'sfx')
+    # Only mix shared viral SFX for non-podcast genres unless explicitly overridden
+    if edit_style in ('comedy', 'mystery', 'sports'):
+        for sub in (edit_style, ''):
+            dirs.append(base_root / 'data' / 'sfx_user' / sub if sub else base_root / 'data' / 'sfx_user')
+            if Path(root) == ROOT and base_root != ROOT and not (config or {}).get('_root'):
+                dirs.append(ROOT / 'data' / 'sfx_user' / sub if sub else ROOT / 'data' / 'sfx_user')
+    seen = set()
     out = []
-    for p in sorted(base.iterdir()):
-        if p.name in builtins or p.is_symlink() or p.suffix.lower() not in SFX_EXTS:
-            continue
+    for folder in dirs:
         try:
-            resolved = p.resolve()
-            if resolved.is_relative_to(base) and resolved.is_file() and resolved.stat().st_size > 256:
-                out.append(resolved)
+            rf = folder.resolve()
         except OSError:
             continue
+        if rf in seen or not rf.is_dir():
+            continue
+        seen.add(rf)
+        for p in sorted(rf.iterdir()):
+            if p.name in builtins or p.is_symlink() or p.suffix.lower() not in SFX_EXTS:
+                continue
+            try:
+                resolved = p.resolve()
+                if resolved.is_relative_to(rf) and resolved.is_file() and resolved.stat().st_size > 256:
+                    out.append(resolved)
+            except OSError:
+                continue
     return out
+
+
+_ROLE_SFX_KEYS = {
+    'scratch': ('huh', 'record_scratch', 'what_the_hell', 'metal_gear', 'among_us', 'bruh'),
+    'boom': ('vine_boom', 'emotional_damage', 'metal_pipe', 'airhorn', 'siuu', 'speed'),
+    'impact': ('among_us', 'dramatic_sting', 'vine_boom', 'metal_gear'),
+    'shimmer': ('among_us', 'metal_gear', 'dramatic_sting', 'huh'),
+    'ding': ('rizz', 'anime_wow', 'siuu', 'vine_boom'),
+    'pop': ('bruh', 'huh', 'goofy', 'laughing_dog', 'cricket', 'xp_error', 'buzzer'),
+    'payoff': ('emotional_damage', 'sad_violin', 'siuu', 'anime_wow', 'dramatic_sting'),
+}
+
+
+def _pick_viral_sfx(custom_pool, role_pref, seg_text, used_names, seed_val):
+    if not custom_pool:
+        return None
+    low = str(seg_text or '').lower()
+    # Direct keyword boosts for relatable viral audio moments
+    priority_keys = list(_ROLE_SFX_KEYS.get(role_pref, ()))
+    if re.search(r'\b(fail|wrong|mistake|error|lost|broken|dumb|stupid)\b|गलती', low):
+        priority_keys = ['emotional_damage', 'xp_error', 'buzzer', 'sad_violin', 'bruh'] + priority_keys
+    elif re.search(r'\b(speed|ronaldo|goal|win|clutch|goat|let\'s go)\b|जीत', low):
+        priority_keys = ['siuu', 'speed', 'airhorn', 'vine_boom', 'anime_wow'] + priority_keys
+    elif re.search(r'\b(laugh|funny|joke|awkward|cringe|rizz|cute)\b|हंसी', low):
+        priority_keys = ['rizz', 'laughing_dog', 'goofy', 'cricket', 'bruh'] + priority_keys
+    elif re.search(r'\b(wait|what|huh|who|secret|hidden|sus)\b|क्या|राज़', low):
+        priority_keys = ['huh', 'among_us', 'metal_gear', 'what_the_hell', 'record_scratch'] + priority_keys
+
+    avail = [p for p in custom_pool if p.name not in used_names] or custom_pool
+    for key in priority_keys:
+        matches = [p for p in avail if key in p.name.lower()]
+        if matches:
+            return matches[seed_val % len(matches)]
+    return avail[seed_val % len(avail)]
 
 
 def _verified_builtins(root=ROOT):
@@ -130,9 +192,13 @@ def select_cues(config, highlight, transcript, duration, root=ROOT):
     if vol <= 0.0:
         return []
 
+    from pipeline.music_library import resolve_sound_profile, resolve_edit_style
+    sound_profile = resolve_sound_profile(config)
+    edit_style = resolve_edit_style(config)
+
     builtins = _verified_builtins(root)
     profile = str(config.get('publishing', {}).get('channel_id', 'default'))
-    custom = custom_sfx_files(root, profile)
+    custom = custom_sfx_files(root, profile, edit_style=edit_style, config=config)
     hook_path = builtins.get('hook') or (custom[0] if custom else None)
     if not hook_path and not builtins and not custom:
         return []
@@ -146,10 +212,6 @@ def select_cues(config, highlight, transcript, duration, root=ROOT):
     cues = []
     if hook_path:
         cues.append({'path': str(hook_path), 'at': 0.06, 'volume': round(vol, 3)})
-
-    from pipeline.music_library import resolve_sound_profile, resolve_edit_style
-    sound_profile = resolve_sound_profile(config)
-    edit_style = resolve_edit_style(config)
 
     # Genre-specific SFX spacing & preferred audio feel
     min_gap = 4.6 if edit_style == 'comedy' else 7.0 if edit_style == 'podcast' else 6.0
@@ -178,14 +240,14 @@ def select_cues(config, highlight, transcript, duration, root=ROOT):
             elif '?' in low:
                 role_pref = 'scratch' if edit_style == 'mystery' else 'pop'
                 weight = 2
-            candidates.append((weight, rel_t, role_pref))
+            candidates.append((weight, rel_t, role_pref, text))
 
     picked = []
     if candidates:
         candidates.sort(key=lambda item: (-item[0], item[1]))
-        for _w, rel_t, role_pref in candidates:
+        for _w, rel_t, role_pref, text in candidates:
             if all(abs(rel_t - p[0]) >= min_gap for p in picked):
-                picked.append((rel_t, role_pref))
+                picked.append((rel_t, role_pref, text))
             if len(picked) >= max_hits:
                 break
         picked.sort(key=lambda item: item[0])
@@ -193,10 +255,17 @@ def select_cues(config, highlight, transcript, duration, root=ROOT):
         for frac, role_pref in ((0.28, 'ding'), (0.55, 'boom'), (0.78, 'payoff')):
             rel_t = round(dur * frac, 2)
             if 4.0 <= rel_t <= dur - 2.2 and all(abs(rel_t - p[0]) >= min_gap for p in picked):
-                picked.append((rel_t, role_pref))
+                picked.append((rel_t, role_pref, ''))
 
-    for idx, (rel_t, role_pref) in enumerate(picked):
-        if custom and idx == 0:
+    seed_base = abs(hash(f"{profile}:{highlight.get('start')}:{highlight.get('transcript', '')[:40]}"))
+    used_custom = set()
+    for idx, (rel_t, role_pref, seg_text) in enumerate(picked):
+        if custom and edit_style != 'podcast':
+            chosen = _pick_viral_sfx(custom, role_pref, seg_text, used_custom, seed_base + idx)
+            sfx_path = chosen or builtins.get(role_pref) or accent_pool[idx % len(accent_pool)]
+            if chosen:
+                used_custom.add(chosen.name)
+        elif custom and idx == 0:
             sfx_path = custom[0]
         else:
             sfx_path = builtins.get(role_pref) or accent_pool[idx % len(accent_pool)]
