@@ -213,7 +213,13 @@ class Master:
                 create_profile(self.root,name,cid,template,require_consent=True,private_sources=private_sources); self.refresh(); return f'Created {name}. Read and acknowledge Privacy & data controls before connecting or starting automation. '+('Authorized YouTube-source mode selected.' if private_sources else 'Local-file mode selected; private development profiles can enable authorized YouTube sources in Edit sources.')
             if action in ('stop_all', 'shutdown_master'):
                 self.desired.clear()
-                for app in self.apps.values(): app.stop()
+                apps = list(self.apps.values())
+                if len(apps) > 1:
+                    import concurrent.futures
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(apps))) as pool:
+                        list(pool.map(lambda a: a.stop(), apps))
+                else:
+                    for app in apps: app.stop()
                 if action == 'shutdown_master':
                     return 'Master shutting down cleanly; enabled workers stopped.'
                 return 'Stopped master-owned orchestrators. YouTube schedules already confirmed remain active.'
