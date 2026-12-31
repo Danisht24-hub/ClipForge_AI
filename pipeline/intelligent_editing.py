@@ -370,8 +370,10 @@ def render(config,video_path,transcript,highlight,output_directory):
     # Content must still satisfy the minimum before adding a licensed outro.
     outro,brand=s.get('outro'),s.get('brand')
     opts=c['editing_v12']
-    from pipeline.music_library import select, resolve_sound_profile
+    from pipeline.music_library import select, resolve_sound_profile, resolve_edit_style, resolve_channel_handle
     sound_profile = resolve_sound_profile(c, decision)
+    edit_style = resolve_edit_style(c, decision)
+    channel_handle = resolve_channel_handle(c)
     track, gain, provenance = None, 0, None
     try:
         track, gain, provenance = select(c,s,decision,highlight)
@@ -383,14 +385,18 @@ def render(config,video_path,transcript,highlight,output_directory):
     if sound_profile:
         c['layout']['sound_profile'] = sound_profile
         c['subtitles']['sound_profile'] = sound_profile
-        if sound_profile in ('phonk', 'mystery'):
-            try:
-                from pipeline.creator_tracking import track_faces_hud
-                hud_pts = track_faces_hud(video_path, highlight['start'], highlight['end'] - highlight['start'], c.get('layout', {}).get('yunet_model'))
-                if hud_pts:
-                    c['subtitles']['face_hud_points'] = hud_pts
-            except Exception:
-                pass
+    c['layout']['edit_style'] = edit_style
+    c['subtitles']['edit_style'] = edit_style
+    if channel_handle:
+        c['subtitles']['channel_handle'] = channel_handle
+    if edit_style in ('podcast', 'mystery'):
+        try:
+            from pipeline.creator_tracking import track_faces_hud
+            hud_pts = track_faces_hud(video_path, highlight['start'], highlight['end'] - highlight['start'], c.get('layout', {}).get('yunet_model'))
+            if hud_pts:
+                c['subtitles']['face_hud_points'] = hud_pts
+        except Exception:
+            pass
     c['subtitles'].update(position_y=1380,position_x=540,font_size=min(92,max(84,int(c['subtitles'].get('font_size',84)))))
     asset=opts.get('watermark')
     if asset:

@@ -286,14 +286,34 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         events = []
 
         sound_profile = str(self.config.get("sound_profile") or "").strip().lower()
-        editorial = sound_profile in ("phonk", "mystery")
-        bar_color = "&H002626FF&" if sound_profile == "phonk" else "&H00FFFF55&" if sound_profile == "mystery" else "&H0000FFFF&"
-        accent_power = self.config.get(
-            "emphasis_color",
-            "&H002626FF" if sound_profile == "phonk" else "&H00FFFF55" if sound_profile == "mystery" else "&H0055FF7F",
-        )
+        edit_style = str(self.config.get("edit_style") or "").strip().lower()
+        if not edit_style:
+            edit_style = (
+                "podcast" if sound_profile == "phonk"
+                else "mystery" if sound_profile == "mystery"
+                else "comedy" if sound_profile == "comedy"
+                else "default"
+            )
+        channel_handle = str(self.config.get("channel_handle") or "").strip()
 
-        # Add opening hook typography (dark monochrome editorial split-cover vs boxed pill)
+        theme_bar = {
+            "podcast": "&H002626FF&",
+            "mystery": "&H00FFFF55&",
+            "comedy": "&H0000FFFF&",
+            "sports": "&H0055FF7F&",
+        }
+        bar_color = theme_bar.get(edit_style, "&H0000FFFF&")
+        theme_accent = {
+            "podcast": "&H002626FF",
+            "mystery": "&H00FFFF55",
+            "comedy": "&H0000FFFF",
+            "sports": "&H0055FF7F",
+        }
+        accent_power = self.config.get("emphasis_color", theme_accent.get(edit_style, "&H0055FF7F"))
+        if edit_style in theme_accent and "emphasis_color" not in self.config:
+            highlight = theme_accent[edit_style]
+
+        # Genre-tailored opening hook typography
         hook_line = str(self.config.get("hook_banner") or "").strip()
         if not hook_line and words:
             fillers = {"so", "and", "well", "alright", "okay", "ok", "um", "uh", "like", "yeah", "hey", "guys", "basically", "मतलब", "अरे", "तो", "हम्म"}
@@ -305,7 +325,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             if len(hook_line) > 38:
                 hook_line = (hook_line[:35].rsplit(" ", 1)[0] or hook_line[:35]) + "..."
             hook_line = self.format_word(hook_line) if self.config.get("hook_banner") else hook_line.replace("{", "").replace("}", "")
-            if editorial:
+            if edit_style == "podcast":
+                # Dark cinema split two-tone hero opener (white setup + giant crimson word)
                 h_parts = hook_line.split()
                 top_part = " ".join(h_parts[:-1]) if len(h_parts) > 1 else ""
                 hero_word = h_parts[-1] if h_parts else hook_line
@@ -320,6 +341,25 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     events.append(
                         f"Dialogue: 2,0:00:00.00,0:00:02.40,Default,,0,0,0,,{{\\an8\\pos(540,260)\\fs84\\b1\\c{bar_color}\\3c&H00000000&\\bord5\\shad2}}{hero_word}"
                     )
+            elif edit_style == "mystery":
+                # Casefile surveillance banner: top-left REC indicator + icy cyan headline + scanner hairline
+                events.append(
+                    f"Dialogue: 2,0:00:00.00,0:00:02.70,Default,,0,0,0,,{{\\an7\\pos(92,168)\\fs26\\b1\\c&H002626FF&\\3c&H00000000&\\bord3\\shad0\\fad(0,240)}}[ REC ]"
+                )
+                events.append(
+                    f"Dialogue: 1,0:00:00.00,0:00:02.70,Default,,0,0,0,,{{\\an8\\pos(540,236)\\p1\\1c&HBB040A12&\\3c&H00FFFF55&\\bord2\\shad0\\fad(0,240)}}m 0 0 l 940 0 l 940 94 l 0 94{{\\p0}}"
+                )
+                events.append(
+                    f"Dialogue: 2,0:00:00.00,0:00:02.70,Default,,0,0,0,,{{\\an8\\pos(540,256)\\fs50\\b1\\c&H00FFFF55&\\3c&H00000000&\\bord4\\shad2\\fad(0,240)}}{hook_line}"
+                )
+            elif edit_style == "comedy":
+                # Bouncy comic reaction card with bold gold border
+                events.append(
+                    f"Dialogue: 1,0:00:00.00,0:00:02.50,Default,,0,0,0,,{{\\an8\\pos(540,232)\\p1\\1c&HCC141414&\\3c&H0000FFFF&\\bord4\\shad0\\fscx78\\fscy78\\t(0,110,\\fscx106\\fscy106)\\t(110,210,\\fscx100\\fscy100)\\fad(0,220)}}m 0 0 l 920 0 l 920 96 l 0 96{{\\p0}}"
+                )
+                events.append(
+                    f"Dialogue: 2,0:00:00.00,0:00:02.50,Default,,0,0,0,,{{\\an8\\pos(540,252)\\fs56\\b1\\c&H0000FFFF&\\3c&H00000000&\\bord6\\shad2\\fscx78\\fscy78\\t(0,110,\\fscx106\\fscy106)\\t(110,210,\\fscx100\\fscy100)\\fad(0,220)}}{hook_line}"
+                )
             else:
                 events.append(
                     f"Dialogue: 1,0:00:00.00,0:00:02.60,Default,,0,0,0,,{{\\an8\\pos(540,244)\\p1\\1c&H99000000&\\3c{bar_color}\\bord2\\shad0\\fad(0,250)}}m 0 0 l 900 0 l 900 84 l 0 84{{\\p0}}"
@@ -330,8 +370,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
         clip_dur = float(end_time or transcript.get("duration") or 0) - float(start_time or 0)
 
-        # Red HUD tracking box + white coordinate overlay for editorial podcast/mystery edits
-        if editorial and clip_dur >= 4.0 and words:
+        # Subject tracking overlays: Podcast uses crimson box; Mystery uses 4-corner tactical reticle brackets
+        if edit_style in ("podcast", "mystery") and clip_dur >= 4.0 and words:
             hud_pts = self.config.get("face_hud_points") or []
             if not hud_pts:
                 hud_pts = [{'t': round(min(3.5, clip_dur * 0.25), 2), 'cx': 0.5, 'cy': 0.42, 'w': 0.28, 'h': 0.42}]
@@ -346,20 +386,34 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 cy_px = int(round(656 + float(pt.get('cy', 0.42)) * 608))
                 bx = max(40, min(1040 - bw, cx_px - bw // 2))
                 by = max(650, min(1265 - bh, cy_px - bh // 2))
-                hud_color = "&H002626FF&" if sound_profile == "phonk" else "&H00FFFF55&"
-                events.append(
-                    f"Dialogue: 2,{ass_timestamp(t_a)},{ass_timestamp(t_b)},Default,,0,0,0,,"
-                    f"{{\\an7\\pos({bx},{by})\\p1\\1c&HFF000000&\\3c{hud_color}\\bord2\\shad0}}m 0 0 l {bw} 0 l {bw} {bh} l 0 {bh}{{\\p0}}"
-                )
-                events.append(
-                    f"Dialogue: 2,{ass_timestamp(t_a)},{ass_timestamp(t_b)},Default,,0,0,0,,"
-                    f"{{\\an7\\pos({bx},{max(624, by - 28)})\\fs22\\b0\\c&H00FFFFFF&\\3c&H00000000&\\bord2\\shad0}}x: {cx_px}   y: {cy_px}"
-                )
-                if idx == 0:
-                    # Subtle top horizontal hairline + tag
+                if edit_style == "podcast":
                     events.append(
                         f"Dialogue: 2,{ass_timestamp(t_a)},{ass_timestamp(t_b)},Default,,0,0,0,,"
-                        f"{{\\an7\\pos(80,646)\\p1\\1c&H88FFFFFF&\\bord0\\shad0}}m 0 0 l 920 0 l 920 2 l 0 2{{\\p0}}"
+                        f"{{\\an7\\pos({bx},{by})\\p1\\1c&HFF000000&\\3c&H002626FF&\\bord2\\shad0}}m 0 0 l {bw} 0 l {bw} {bh} l 0 {bh}{{\\p0}}"
+                    )
+                    events.append(
+                        f"Dialogue: 2,{ass_timestamp(t_a)},{ass_timestamp(t_b)},Default,,0,0,0,,"
+                        f"{{\\an7\\pos({bx},{max(624, by - 28)})\\fs22\\b0\\c&H00FFFFFF&\\3c&H00000000&\\bord2\\shad0}}x: {cx_px}   y: {cy_px}"
+                    )
+                    if idx == 0:
+                        events.append(
+                            f"Dialogue: 2,{ass_timestamp(t_a)},{ass_timestamp(t_b)},Default,,0,0,0,,"
+                            f"{{\\an7\\pos(80,646)\\p1\\1c&H88FFFFFF&\\bord0\\shad0}}m 0 0 l 920 0 l 920 2 l 0 2{{\\p0}}"
+                        )
+                else:
+                    # 4-corner L-brackets for surveillance/casefile look
+                    arm = max(28, min(52, bw // 5))
+                    events.append(
+                        f"Dialogue: 2,{ass_timestamp(t_a)},{ass_timestamp(t_b)},Default,,0,0,0,,"
+                        f"{{\\an7\\pos({bx},{by})\\p1\\1c&H00FFFF55&\\bord0\\shad0}}"
+                        f"m 0 0 l {arm} 0 l {arm} 4 l 4 4 l 4 {arm} l 0 {arm} "
+                        f"m {bw-arm} 0 l {bw} 0 l {bw} {arm} l {bw-4} {arm} l {bw-4} 4 l {bw-arm} 4 "
+                        f"m 0 {bh-arm} l 4 {bh-arm} l 4 {bh-4} l {arm} {bh-4} l {arm} {bh} l 0 {bh} "
+                        f"m {bw-4} {bh-arm} l {bw} {bh-arm} l {bw} {bh} l {bw-arm} {bh} l {bw-arm} {bh-4} l {bw-4} {bh-4}{{\\p0}}"
+                    )
+                    events.append(
+                        f"Dialogue: 2,{ass_timestamp(t_a)},{ass_timestamp(t_b)},Default,,0,0,0,,"
+                        f"{{\\an7\\pos({bx},{max(624, by - 28)})\\fs22\\b1\\c&H00FFFF55&\\3c&H00000000&\\bord2\\shad0}}LOC // x:{cx_px} y:{cy_px}"
                     )
 
         if clip_dur >= 2.0 and words:
@@ -372,13 +426,29 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 f"Dialogue: 2,0:00:00.00,{ass_timestamp(clip_dur)},Default,,0,0,0,,"
                 f"{{\\an7\\pos(140,1748)\\p1\\1c{bar_color}\\bord0\\shad0\\fscx1\\fscy100\\t(0,{dur_ms},\\fscx100)}}m 0 0 l 800 0 l 800 8 l 0 8{{\\p0}}"
             )
-        if clip_dur >= 12.0 and words:
-            cta_start = max(3.0, clip_dur - 2.0)
-            cta_text = "FOLLOW FOR PART 2" if sound_profile == "mystery" else "SAVE & FOLLOW" if sound_profile == "phonk" else "FOLLOW FOR MORE"
-            events.append(
-                f"Dialogue: 2,{ass_timestamp(cta_start)},{ass_timestamp(clip_dur)},Default,,0,0,0,,"
-                f"{{\\an5\\pos(540,1675)\\fs34\\b1\\c&H00FFFFFF&\\3c&H00000000&\\bord4\\shad1\\fad(180,0)}}{cta_text}"
-            )
+        if clip_dur >= 8.0 and words and (clip_dur >= 12.0 or channel_handle):
+            cta_start = max(3.0, clip_dur - 2.1)
+            cta_map = {
+                "podcast": "SAVE & FOLLOW",
+                "mystery": "FOLLOW FOR PART 2",
+                "comedy": "FOLLOW FOR LAUGHS",
+                "sports": "FOLLOW FOR HIGHLIGHTS",
+            }
+            cta_text = cta_map.get(edit_style, "FOLLOW FOR MORE")
+            if channel_handle:
+                events.append(
+                    f"Dialogue: 2,{ass_timestamp(cta_start)},{ass_timestamp(clip_dur)},Default,,0,0,0,,"
+                    f"{{\\an5\\pos(540,1624)\\fs28\\b1\\c&H00FFFFFF&\\3c&H00000000&\\bord4\\shad1\\fad(180,0)}}{cta_text}"
+                )
+                events.append(
+                    f"Dialogue: 3,{ass_timestamp(cta_start)},{ass_timestamp(clip_dur)},Default,,0,0,0,,"
+                    f"{{\\an5\\pos(540,1688)\\fs46\\b1\\c{bar_color}\\3c&H00000000&\\bord5\\shad2\\fscx85\\fscy85\\t(0,130,\\fscx106\\fscy106)\\t(130,240,\\fscx100\\fscy100)\\fad(180,0)}}{channel_handle}"
+                )
+            elif clip_dur >= 12.0:
+                events.append(
+                    f"Dialogue: 2,{ass_timestamp(cta_start)},{ass_timestamp(clip_dur)},Default,,0,0,0,,"
+                    f"{{\\an5\\pos(540,1675)\\fs34\\b1\\c&H00FFFFFF&\\3c&H00000000&\\bord4\\shad1\\fad(180,0)}}{cta_text}"
+                )
 
         power_highlight_enabled = self.config.get("power_word_pop", True)
         callout_enabled = self.config.get("reaction_callouts", True)
@@ -388,34 +458,62 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             if callout_enabled and group:
                 g_start = float(group[0]["start"])
                 g_text = " ".join(str(w.get("word", "")) for w in group).lower()
-                if g_start >= 2.8 and g_start - last_callout_at >= 6.5:
+                min_cgap = 5.2 if edit_style == "comedy" else 6.5
+                if g_start >= 2.8 and g_start - last_callout_at >= min_cgap:
                     callout_label = None
-                    callout_color = "&H002626FF&" if editorial else "&H0000D7FF&"
-                    power_match = re.search(
-                        r"\b(choose|power|money|truth|secret|never|million|billion|crore|lakh|mindset|win|believe|crazy|insane|wait)\b",
-                        g_text,
-                    )
-                    if editorial and power_match:
-                        callout_label = power_match.group(1).upper()
-                        callout_color = "&H002626FF&" if sound_profile == "phonk" else "&H00FFFF55&"
-                    elif re.search(r"\b(wait|what|no way|hold on)\b|रुको|क्या|अरे", g_text):
-                        callout_label = "WAIT FOR IT" if sound_profile == "mystery" else "WAIT WHAT?!"
-                        callout_color = "&H00FFFF55&"
-                    elif re.search(r"\b(crazy|insane|impossible|unbelievable|shocked|omg)\b|पागल|कमाल", g_text):
-                        callout_label = "MINDSET" if sound_profile == "phonk" else "PLOT TWIST" if sound_profile == "mystery" else "WILD!!"
-                        callout_color = "&H002626FF&" if sound_profile == "phonk" else "&H0055FF7F&"
-                    elif re.search(r"\b(secret|truth|million|billion|crore|lakh)\b|\d+[%$₹kmbKMB]?|सच|राज़", g_text):
-                        callout_label = "TRUTH" if sound_profile == "phonk" else "CLUE" if sound_profile == "mystery" else "KEY FACT"
-                        callout_color = "&H002626FF&" if sound_profile == "phonk" else "&H0000D7FF&"
+                    callout_color = bar_color
+                    if edit_style == "podcast":
+                        pm = re.search(
+                            r"\b(choose|power|money|truth|secret|never|million|billion|crore|lakh|mindset|win|believe|crazy|insane|wait)\b",
+                            g_text,
+                        )
+                        if pm:
+                            callout_label = pm.group(1).upper()
+                            callout_color = "&H002626FF&"
+                    elif edit_style == "mystery":
+                        if re.search(r"\b(secret|truth|clue|evidence|hidden|missing|mystery|nobody|dark)\b|सच|राज़", g_text):
+                            callout_label = "THE CLUE"
+                            callout_color = "&H00FFFF55&"
+                        elif re.search(r"\b(strange|weird|creepy|unexplained|how|why|never)\b|अजीब|कैसे", g_text):
+                            callout_label = "UNEXPLAINED"
+                            callout_color = "&H0000A5FF&"
+                        elif re.search(r"\b(wait|watch|look|hold on)\b|रुको|देखो", g_text):
+                            callout_label = "LOOK CLOSELY"
+                            callout_color = "&H00FFFF55&"
+                    elif edit_style == "comedy":
+                        if re.search(r"\b(roasted|burn|destroyed|stupid|dumb|fail|skill issue)\b|गलती|बेकार", g_text):
+                            callout_label = "ROASTED!"
+                            callout_color = "&H00B469FF&"
+                        elif re.search(r"\b(wait|what|no way|bro|seriously|hold on)\b|रुको|क्या|अरे", g_text):
+                            callout_label = "WAIT WHAT?!"
+                            callout_color = "&H0000FFFF&"
+                        elif re.search(r"\b(crazy|insane|win|clutch|goat|laugh|funny|omg)\b|हंसी|कमाल", g_text):
+                            callout_label = "GG!!" if "win" in g_text or "clutch" in g_text else "WILD!!"
+                            callout_color = "&H0055FF7F&"
+                    elif edit_style == "sports":
+                        if re.search(r"\b(win|won|goal|clutch|unbelievable|insane|record|first)\b|जीत|कमाल", g_text):
+                            callout_label = "CLUTCH!"
+                            callout_color = "&H0055FF7F&"
+                    if not callout_label and edit_style not in ("podcast",):
+                        if re.search(r"\b(wait|what|no way|hold on)\b|रुको|क्या|अरे", g_text):
+                            callout_label = "WAIT WHAT?!"
+                            callout_color = "&H00FFFF55&"
+                        elif re.search(r"\b(crazy|insane|impossible|unbelievable|shocked|omg)\b|पागल|कमाल", g_text):
+                            callout_label = "PLOT TWIST" if edit_style == "mystery" else "WILD!!"
+                            callout_color = "&H0055FF7F&"
+                        elif re.search(r"\b(secret|truth|million|billion|crore|lakh)\b|\d+[%$₹kmbKMB]?|सच|राज़", g_text):
+                            callout_label = "CLUE" if edit_style == "mystery" else "KEY FACT"
+                            callout_color = "&H0000D7FF&"
                     if callout_label:
                         c_end = min(float(group[-1]["end"]) + 0.40, g_start + 1.05)
-                        fs_sz = 114 if editorial else 48
-                        y_pos = 495 if editorial else 540
+                        fs_sz = 114 if edit_style == "podcast" else 82 if edit_style == "mystery" else 68 if edit_style == "comedy" else 56
+                        y_pos = 495 if edit_style == "podcast" else 505 if edit_style == "mystery" else 520
+                        peak = 118 if edit_style == "comedy" else 110
                         if c_end > g_start + 0.25:
                             events.append(
                                 f"Dialogue: 2,{ass_timestamp(g_start)},{ass_timestamp(c_end)},Default,,0,0,0,,"
                                 f"{{\\an5\\pos(540,{y_pos})\\fs{fs_sz}\\b1\\c{callout_color}\\3c&H00000000&\\bord5\\shad2"
-                                f"\\fscx80\\fscy80\\t(0,95,\\fscx110\\fscy110)\\t(95,190,\\fscx100\\fscy100)\\fad(30,220)}}{callout_label}"
+                                f"\\fscx74\\fscy74\\t(0,95,\\fscx{peak}\\fscy{peak})\\t(95,190,\\fscx100\\fscy100)\\fad(30,220)}}{callout_label}"
                             )
                             last_callout_at = g_start
 

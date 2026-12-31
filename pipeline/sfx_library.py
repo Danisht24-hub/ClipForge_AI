@@ -147,10 +147,13 @@ def select_cues(config, highlight, transcript, duration, root=ROOT):
     if hook_path:
         cues.append({'path': str(hook_path), 'at': 0.06, 'volume': round(vol, 3)})
 
-    from pipeline.music_library import resolve_sound_profile
+    from pipeline.music_library import resolve_sound_profile, resolve_edit_style
     sound_profile = resolve_sound_profile(config)
+    edit_style = resolve_edit_style(config)
 
-    # Find reaction/punchline boundaries inside [4.5, dur - 2.5] spaced at least 6.5s apart.
+    # Genre-specific SFX spacing & preferred audio feel
+    min_gap = 4.6 if edit_style == 'comedy' else 7.0 if edit_style == 'podcast' else 6.0
+    max_hits = 5 if edit_style == 'comedy' else 4
     start_t = float(highlight.get('start', 0.0) or 0.0)
     candidates = []
     for seg in (transcript or {}).get('segments', []):
@@ -159,21 +162,21 @@ def select_cues(config, highlight, transcript, duration, root=ROOT):
             text = str(seg.get('text', ''))
         except (KeyError, TypeError, ValueError):
             continue
-        if 4.5 <= rel_t <= dur - 2.5:
+        if 3.6 <= rel_t <= dur - 2.2:
             low = text.lower()
-            role_pref = 'boom' if sound_profile == 'phonk' else 'shimmer' if sound_profile == 'mystery' else 'pop'
+            role_pref = 'boom' if edit_style == 'podcast' else 'shimmer' if edit_style == 'mystery' else 'pop'
             weight = 1
             if re.search(r'\b(wait|what|no way|stop|hold on|actually)\b|रुको|क्या|अरे|लेकिन', low):
                 role_pref = 'scratch'
                 weight = 3
             elif re.search(r'\b(crazy|insane|shocked|impossible|unbelievable|bro|omg)\b|पागल|कमाल|असली|!', low):
-                role_pref = 'boom'
+                role_pref = 'impact' if edit_style == 'mystery' else 'boom'
                 weight = 3
             elif re.search(r'\b(\d+|million|billion|crore|lakh|secret|truth|first|percent)\b|सच|राज़|%', low):
-                role_pref = 'ding' if sound_profile != 'mystery' else 'shimmer'
+                role_pref = 'shimmer' if edit_style == 'mystery' else 'ding'
                 weight = 2
             elif '?' in low:
-                role_pref = 'pop' if sound_profile != 'mystery' else 'scratch'
+                role_pref = 'scratch' if edit_style == 'mystery' else 'pop'
                 weight = 2
             candidates.append((weight, rel_t, role_pref))
 
@@ -181,15 +184,15 @@ def select_cues(config, highlight, transcript, duration, root=ROOT):
     if candidates:
         candidates.sort(key=lambda item: (-item[0], item[1]))
         for _w, rel_t, role_pref in candidates:
-            if all(abs(rel_t - p[0]) >= 6.5 for p in picked):
+            if all(abs(rel_t - p[0]) >= min_gap for p in picked):
                 picked.append((rel_t, role_pref))
-            if len(picked) >= 4:
+            if len(picked) >= max_hits:
                 break
         picked.sort(key=lambda item: item[0])
     else:
-        for frac, role_pref in ((0.30, 'ding'), (0.58, 'boom'), (0.80, 'payoff')):
+        for frac, role_pref in ((0.28, 'ding'), (0.55, 'boom'), (0.78, 'payoff')):
             rel_t = round(dur * frac, 2)
-            if 4.5 <= rel_t <= dur - 2.5 and all(abs(rel_t - p[0]) >= 6.5 for p in picked):
+            if 4.0 <= rel_t <= dur - 2.2 and all(abs(rel_t - p[0]) >= min_gap for p in picked):
                 picked.append((rel_t, role_pref))
 
     for idx, (rel_t, role_pref) in enumerate(picked):

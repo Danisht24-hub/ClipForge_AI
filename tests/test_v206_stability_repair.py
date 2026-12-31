@@ -2067,33 +2067,65 @@ class V206FinalAuditTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_graph_api_config({'ig_user_id': '123', 'access_token': 'tok', 'public_media_base_url': 'http://localhost'})
 
-        # Verify genre-styled ASS progress bar, hook card, and end CTA
+        # Verify genre-styled ASS overlays, channel handle endings & distinct FFmpeg visual grades
         from pipeline.subtitles import SubtitleGenerator
         from pipeline.vertical_layout import VerticalLayout
+        from pipeline.music_library import resolve_edit_style, resolve_channel_handle
+        self.assertEqual(resolve_edit_style({'editing_v12': {'sound_profile': 'phonk'}}), 'podcast')
+        self.assertEqual(resolve_edit_style({'editing_v12': {'sound_profile': 'comedy'}}), 'comedy')
+        self.assertEqual(resolve_edit_style({'editing_v12': {'sound_profile': 'mystery'}}), 'mystery')
+        self.assertEqual(resolve_edit_style({'editing_v12': {'niche': 'sports'}}), 'sports')
+        self.assertEqual(resolve_channel_handle({'automation_policy': {'channel_name': 'DemoChannel'}}), '@DemoChannel')
+
+        sample_tr = {'duration': 15.0, 'segments': [{'start': 0.0, 'end': 14.0, 'words': [
+            {'word': 'Never', 'start': 0.2, 'end': 0.6},
+            {'word': 'quit', 'start': 0.7, 'end': 1.1},
+            {'word': 'on', 'start': 1.2, 'end': 1.5},
+            {'word': 'your', 'start': 1.6, 'end': 1.9},
+            {'word': 'truth.', 'start': 2.0, 'end': 2.5},
+            {'word': 'Secret', 'start': 4.0, 'end': 4.5},
+            {'word': 'wait', 'start': 4.6, 'end': 5.0},
+            {'word': 'roasted.', 'start': 5.1, 'end': 5.6},
+        ]}]}
         with tempfile.TemporaryDirectory() as td:
-            ass_p = Path(td) / 'phonk.ass'
-            SubtitleGenerator({'max_words': 3, 'sound_profile': 'phonk'}).generate_ass(
-                {'duration': 15.0, 'segments': [{'start': 0.0, 'end': 14.0, 'words': [
-                    {'word': 'Never', 'start': 0.2, 'end': 0.6},
-                    {'word': 'quit', 'start': 0.7, 'end': 1.1},
-                    {'word': 'on', 'start': 1.2, 'end': 1.5},
-                    {'word': 'your', 'start': 1.6, 'end': 1.9},
-                    {'word': 'truth.', 'start': 2.0, 'end': 2.5},
-                    {'word': 'Insane', 'start': 4.0, 'end': 4.5},
-                    {'word': 'discipline.', 'start': 4.6, 'end': 5.2},
-                ]}]},
-                ass_p,
-            )
-            txt = ass_p.read_text(encoding='utf-8')
-            self.assertIn(r'\pos(140,1748)\p1', txt)
-            self.assertIn('SAVE & FOLLOW', txt)
-            self.assertIn('INSANE', txt)
-            self.assertIn('&H002626FF&', txt)
-            self.assertIn('x: 540   y: ', txt)
-        phonk_vf = VerticalLayout({'video': {'width': 1080, 'height': 1920}, 'layout': {'mode': 'blurred_background', 'sound_profile': 'phonk'}}).build_filter()
-        self.assertIn('vignette=PI/4.0', phonk_vf)
-        self.assertIn("hue=s=0:enable='between(t\\,0\\,0.85)'", phonk_vf)
-        self.assertIn("gt(mod(t\\,3.8)\\,1.9)", phonk_vf)
+            pod_ass = Path(td) / 'podcast.ass'
+            SubtitleGenerator({'max_words': 3, 'edit_style': 'podcast', 'channel_handle': '@ClipPod_Sample'}).generate_ass(sample_tr, pod_ass)
+            pod_txt = pod_ass.read_text(encoding='utf-8')
+            self.assertIn(r'\pos(140,1748)\p1', pod_txt)
+            self.assertIn('SAVE & FOLLOW', pod_txt)
+            self.assertIn('@ClipPod_Sample', pod_txt)
+            self.assertIn('SECRET', pod_txt)
+            self.assertIn('&H002626FF&', pod_txt)
+            self.assertIn('x: 540   y: ', pod_txt)
+
+            mys_ass = Path(td) / 'mystery.ass'
+            SubtitleGenerator({'max_words': 3, 'edit_style': 'mystery', 'channel_handle': '@ClipIRL_Sample'}).generate_ass(sample_tr, mys_ass)
+            mys_txt = mys_ass.read_text(encoding='utf-8')
+            self.assertIn('[ REC ]', mys_txt)
+            self.assertIn('LOC // x:540 y:', mys_txt)
+            self.assertIn('THE CLUE', mys_txt)
+            self.assertIn('FOLLOW FOR PART 2', mys_txt)
+            self.assertIn('@ClipIRL_Sample', mys_txt)
+
+            com_ass = Path(td) / 'comedy.ass'
+            SubtitleGenerator({'max_words': 3, 'edit_style': 'comedy', 'channel_handle': '@ClipRush_Sample'}).generate_ass(sample_tr, com_ass)
+            com_txt = com_ass.read_text(encoding='utf-8')
+            self.assertIn('ROASTED!', com_txt)
+            self.assertIn('FOLLOW FOR LAUGHS', com_txt)
+            self.assertIn('@ClipRush_Sample', com_txt)
+            self.assertNotIn('[ REC ]', com_txt)
+            self.assertNotIn('x: 540   y: ', com_txt)
+
+        pod_vf = VerticalLayout({'video': {'width': 1080, 'height': 1920}, 'layout': {'mode': 'blurred_background', 'edit_style': 'podcast'}}).build_filter()
+        mys_vf = VerticalLayout({'video': {'width': 1080, 'height': 1920}, 'layout': {'mode': 'blurred_background', 'edit_style': 'mystery'}}).build_filter()
+        com_vf = VerticalLayout({'video': {'width': 1080, 'height': 1920}, 'layout': {'mode': 'blurred_background', 'edit_style': 'comedy'}}).build_filter()
+        self.assertIn('vignette=PI/4.0', pod_vf)
+        self.assertIn("hue=s=0:enable='between(t\\,0\\,0.85)'", pod_vf)
+        self.assertIn("gt(mod(t\\,3.8)\\,1.9)", pod_vf)
+        self.assertIn('colorbalance=rs=-0.06:gs=0.02:bs=0.10', mys_vf)
+        self.assertNotIn('hue=s=0', mys_vf)
+        self.assertIn('saturation=1.28', com_vf)
+        self.assertIn("exp(-mod(t\\,2.4)*7.5)", com_vf)
 
 
 if __name__ == '__main__':

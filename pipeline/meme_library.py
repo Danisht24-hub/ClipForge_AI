@@ -225,13 +225,17 @@ def select_memes(config, highlight, transcript, duration, root=ROOT):
     if not pool:
         return []
 
-    from pipeline.music_library import resolve_sound_profile
+    from pipeline.music_library import resolve_sound_profile, resolve_edit_style
     sound_profile = resolve_sound_profile(config)
+    edit_style = resolve_edit_style(config)
     genre_cat_order = {
         'comedy': ('laugh_funny', 'roast_savage', 'shock_wtf', 'cringe_ew', 'money_deal', 'hype_win', 'sad_fail_rage', 'chill_focus'),
-        'phonk': ('hype_win', 'money_deal', 'roast_savage', 'chill_focus', 'shock_wtf', 'sad_fail_rage'),
-        'mystery': ('shock_wtf', 'chill_focus', 'sad_fail_rage', 'hype_win', 'roast_savage'),
-    }.get(sound_profile)
+        'podcast': ('hype_win', 'money_deal', 'roast_savage', 'chill_focus', 'shock_wtf', 'sad_fail_rage'),
+        'mystery': ('shock_wtf', 'chill_focus', 'sad_fail_rage', 'hype_win'),
+        'sports': ('hype_win', 'shock_wtf', 'roast_savage', 'laugh_funny'),
+    }.get(edit_style)
+    # Mystery stays atmospheric with at most 1 subtle reaction beat; comedy leans into rapid cutaways.
+    max_memes = 1 if edit_style == 'mystery' else 2
 
     try:
         vol = max(0.0, min(0.85, float(opts.get('meme_volume', 0.42))))
@@ -267,7 +271,7 @@ def select_memes(config, highlight, transcript, duration, root=ROOT):
         for _pri, rel_t, cat, keywords, max_dur in matches:
             if all(abs(rel_t - s[0]) >= 8.5 for s in chosen_slots):
                 chosen_slots.append((rel_t, cat, keywords, max_dur))
-            if len(chosen_slots) >= 2:
+            if len(chosen_slots) >= max_memes:
                 break
         chosen_slots.sort(key=lambda s: s[0])
         for idx, (rel_t, cat, keywords, max_dur) in enumerate(chosen_slots):
@@ -299,9 +303,10 @@ def select_memes(config, highlight, transcript, duration, root=ROOT):
         if 3.2 <= rel_t <= dur - 3.0:
             fallback_kws = {
                 'comedy': ('african kid laughing', 'boom roasted', 'black man laugh', 'ayo wtf'),
-                'phonk': ('christian bale', 'beginning to believe', 'butcher - smile', 'kaioken'),
+                'podcast': ('christian bale', 'beginning to believe', 'butcher - smile', 'kaioken'),
                 'mystery': ('blinking white guy', 'anime zoom', 'binoculars', 'what do mean'),
-            }.get(sound_profile, ('not bad', 'blinking white guy', 'christian bale', 'thumbsup'))
+                'sports': ('christian bale', 'good job', 'thumbsup', 'kaioken'),
+            }.get(edit_style, ('not bad', 'blinking white guy', 'christian bale', 'thumbsup'))
             meme = _pick_meme(pool, fallback_kws, used, seed_base)
             if meme:
                 clip_dur = round(min(2.0, meme['duration'], max(1.0, dur - rel_t - 0.6)), 2)
@@ -309,7 +314,7 @@ def select_memes(config, highlight, transcript, duration, root=ROOT):
                     cues.append({
                         'path': str(meme['path']),
                         'name': meme['name'],
-                        'category': sound_profile or 'reaction',
+                        'category': sound_profile or edit_style or 'reaction',
                         'at': rel_t,
                         'trim_start': 0.0,
                         'duration': clip_dur,
@@ -318,4 +323,4 @@ def select_memes(config, highlight, transcript, duration, root=ROOT):
                         'has_audio': meme['has_audio'],
                     })
 
-    return cues[:2]
+    return cues[:max_memes]

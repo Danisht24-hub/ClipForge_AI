@@ -86,6 +86,51 @@ def resolve_sound_profile(config, decision=None):
     return None
 
 
+def resolve_edit_style(config, decision=None):
+    """Map channel genre, niche and clip category to a distinct edit style."""
+    opts = config.get('editing_v12', {})
+    explicit_style = str(opts.get('edit_style') or '').strip().lower()
+    if explicit_style in ('podcast', 'comedy', 'mystery', 'sports', 'default'):
+        return explicit_style
+    profile = resolve_sound_profile(config, decision)
+    if profile == 'phonk':
+        return 'podcast'
+    if profile == 'mystery':
+        return 'mystery'
+    if profile == 'comedy':
+        return 'comedy'
+    category = str((decision or {}).get('classification', {}).get('category') or '').strip().lower()
+    niche = str(opts.get('niche') or '').strip().lower()
+    cid = str(config.get('publishing', {}).get('channel_id', '')).lower()
+    cname = str(config.get('automation_policy', {}).get('channel_name', '')).lower()
+    ident = f"{cid} {cname} {niche} {category}"
+    if any(k in ident for k in ('podcast', 'interview', 'motiv', 'mindset', 'business')):
+        return 'podcast'
+    if any(k in ident for k in ('mystery', 'crime', 'thriller', 'horror', 'documentary', 'irl')):
+        return 'mystery'
+    if any(k in ident for k in ('sports', 'cricket', 'football', 'fight', 'boxing', 'wwe')):
+        return 'sports'
+    if any(k in ident for k in ('comedy', 'meme', 'funny', 'gaming', 'reaction', 'laugh')):
+        return 'comedy'
+    return 'default'
+
+
+def resolve_channel_handle(config):
+    """Return a clean ASS-safe channel display handle (e.g. '@ChannelName') if configured."""
+    sub_handle = str(config.get('subtitles', {}).get('channel_handle') or '').strip()
+    if sub_handle:
+        clean = sub_handle.replace('\\', '').replace('{', '').replace('}', '').strip()
+        return clean if clean.startswith('@') else f'@{clean}'
+    cname = str(config.get('automation_policy', {}).get('channel_name') or '').strip()
+    yt_title = str(config.get('youtube', {}).get('channel_title') or '').strip()
+    cid = str(config.get('publishing', {}).get('channel_id') or '').strip()
+    raw = cname or yt_title or (cid if cid and cid.lower() != 'default' else '')
+    raw = raw.replace('\\', '').replace('{', '').replace('}', '').strip()
+    if not raw:
+        return ''
+    return raw if raw.startswith('@') else f'@{raw}'
+
+
 def genre_catalog(root=ROOT):
     folder = Path(root) / 'assets' / 'music_genres'
     if not (folder / 'catalog.json').is_file():
